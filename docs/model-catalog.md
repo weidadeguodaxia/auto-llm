@@ -2,6 +2,8 @@
 
 managed 模式的 `GET /v1/models` 同时返回 OpenAI 兼容的 `data` 和 Codex 的 `models`，两者使用完全相同的虚拟 Key 目录范围。目录读取不查询服务商、不解密后转发服务商凭据，也不发起分类或业务模型请求。已有服务商、映射、白名单和虚拟 Key 授权语义不变。
 
+对外每个映射只展示一次：`data.id` / `models.slug` 和 `display_name` 均为客户端模型名，`owned_by` 统一为 `auto-llm`。不返回内部服务商 ID、名称、地址或服务商前缀；`client_version` 查询参数不会改变这条边界。管理接口仍可向受信管理员展示内部连接。自动优选仍提供候选共同思考等级，普通模型按其真实上游模型查询能力。
+
 ## 官方来源与更新
 
 - Codex 等级及客户端默认值：[OpenAI Codex models.json](https://raw.githubusercontent.com/openai/codex/main/codex-rs/models-manager/models.json)。
@@ -24,6 +26,9 @@ managed 模式的 `GET /v1/models` 同时返回 OpenAI 兼容的 `data` 和 Code
 model_provider = "auto_llm"
 model = "自动优选"
 
+[features]
+api_key_model_discovery = true
+
 [model_providers.auto_llm]
 name = "Auto LLM"
 base_url = "https://auto-llm.ddww.tech/v1"
@@ -32,9 +37,11 @@ env_key = "AUTO_LLM_API_KEY"
 wire_api = "responses"
 ```
 
-`AUTO_LLM_API_KEY` 设置为管理员生成的虚拟 Key；不得使用服务商或 Jev/Luna Key。具体模型仍使用目录中的 `provider_id--mapping.id`。旧会话或固定 `model_reasoning_effort` 可能保留旧选择，应重新加载目录或选择受支持的值。
+`api_key_model_discovery = true` 开启 API Key 模型发现；如果配置中已有 `[features]`，在现有节中添加或更新此项，不要重复声明该节。用户已确认开启后桌面模型选择问题解决。`AUTO_LLM_API_KEY` 设置为管理员生成的虚拟 Key；不得使用服务商或 Jev/Luna Key。具体模型使用目录中的客户端模型名，例如 `loongx-flash`。旧内部映射 ID 仍可用于请求；历史 `provider_id--mapping.id` 继续绑定原连接并校验授权。新请求使用客户端模型名，由服务端选择连接；修改名称会改变目录和新客户端配置中的模型名。旧会话或固定 `model_reasoning_effort` 可能保留旧选择，应重新加载目录或选择受支持的值。
 
 可用 `codex debug models` 验证客户端实际读取的目录，无需发起业务模型请求。Codex CLI 0.164.0 已在隔离配置、模拟服务中验证读取新格式。
+
+如仍无法展示模型，可按实际窗口的 `model/list`、配置识别状态与 UI 过滤分层排查，见 [Codex Desktop 模型选择器诊断](codex-desktop-diagnostics.md)。
 
 ## 请求校验
 

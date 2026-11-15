@@ -28,8 +28,7 @@ class GlobalMappingTests(AccessApiFixture):
         first = await self.make_key(models=["sol-a"])
         second = await self.make_key(name="same mapping on beta", providers=["beta"], models=["sol-a"])
         both = await self.make_key(name="both providers", providers=["alpha", "beta"], models=["sol-a"])
-        for key, expected in ((first, {"alpha--sol-a"}), (second, {"beta--sol-a"}),
-                              (both, {"alpha--sol-a", "beta--sol-a"})):
+        for key, expected in ((first, {"auto-sol"}), (second, {"auto-sol"}), (both, {"auto-sol"})):
             response = await self.models(key["api_key"])
             self.assertEqual({item["id"] for item in response.json()["data"]}, expected)
         self.assertEqual(self.calls, [])
@@ -64,7 +63,7 @@ class GlobalMappingTests(AccessApiFixture):
         key = await self.make_key(auto=True, policy="policy-alpha", providers=["beta"])
         catalog = await self.models(key["api_key"])
         self.assertEqual({item["id"] for item in catalog.json()["data"]},
-                         {"自动优选", "beta--sol-a", "beta--luna-a"})
+                         {"自动优选", "auto-sol", "auto-luna"})
         response = await self.post(key["api_key"], {"model": "自动优选", "input": "inspect this task"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(self.calls[-1].url.host, "beta.example.test")
@@ -75,7 +74,7 @@ class GlobalMappingTests(AccessApiFixture):
         self.access.update_provider("alpha", {"enabled": False}, self.access.revision)
         catalog = await self.models(key["api_key"])
         self.assertEqual({item["id"] for item in catalog.json()["data"]},
-                         {"自动优选", "beta--sol-a", "beta--luna-a"})
+                         {"自动优选", "auto-sol", "auto-luna"})
         response = await self.post(key["api_key"], {"model": "自动优选", "input": "inspect this task"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(self.calls[-1].url.host, "beta.example.test")

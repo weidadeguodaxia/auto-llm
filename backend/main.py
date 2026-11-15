@@ -35,7 +35,7 @@ from backend.classifier_store import ClassifierConnectionStore, ClassifierStoreE
 from backend.access_store import AccessStore, AccessStoreError
 from backend.key_vault import KeyVault
 from backend.access_runtime import AUTOMATIC_MODEL, catalog as virtual_catalog
-from backend.access_runtime import permitted_targets, resolve_direct_target, validate_references
+from backend.access_runtime import permitted_targets, public_model_id, resolve_direct_target, validate_references
 from backend.usage import UsageStore, UsageMiddleware, clean
 from backend.model_catalog import ModelCatalog, UnsupportedEffort
 from backend.route_continuations import PersistentContinuationRoutes, ContinuationRoutes, RouteBinding, RouteCapture, digest, turn_context, connection_digest
@@ -151,6 +151,11 @@ class DemoConfig(BaseModel):
         names = [(item.provider_type, item.name or item.id) for item in self.models if item.id != "auto"]
         if len(names) != len(set(names)):
             raise ValueError("同一厂商类型内客户端模型名称必须唯一")
+        for model in self.models:
+            if model.id != "auto":
+                name = public_model_id(model)
+                if name in {"auto", AUTOMATIC_MODEL} or (name in ids and name != model.id):
+                    raise ValueError("客户端模型名称不能与自动优选或其他模型 ID 冲突")
         enabled = {model.id for model in self.models if model.enabled and model.id != "auto"}
         if any(model.id != "auto" and not (model.upstream or "").strip() for model in self.models):
             raise ValueError("具体模型需要非空上游别名")
@@ -1290,7 +1295,9 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
     if payload.allowed_models is not None:
         if not automatic and payload.model not in payload.allowed_models:
             raise HTTPException(403, "请求模型不在本次允许范围内")
-        targets = {identity: target for identity, target in targets.items() if identity in payload.allowed_models}
+        targets = {identity: target for identity, target in targets.items()
+                   if target.model.id in payload.allowed_models or public_model_id(target.model) in payload.allowed_models
+                   or identity in payload.allowed_models}
     allowed = {target.model.id for target in targets.values()}
     if automatic and not allowed:
         raise HTTPException(403, "请求模型不在本次允许范围内")

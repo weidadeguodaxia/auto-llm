@@ -23,7 +23,12 @@ class DirectTarget:
 
 
 def model_id(model, provider: dict) -> str:
+    """Internal connection identity, also accepted as an undisclosed legacy alias."""
     return f"{provider['id']}--{model.id}"
+
+
+def public_model_id(model) -> str:
+    return model.name or model.id
 
 
 def provider_allows(model, provider: dict) -> bool:
@@ -68,8 +73,22 @@ def resolve_direct_target(config, snapshot: dict, key: dict, requested_model: st
                 if identity in providers and providers[identity]["enabled"] and providers[identity].get("api_key")]
     models = {item.id: item for item in config.models if item.id != "auto"}
 
-    # Preserve the public provider--mapping identity for entries returned by
-    # /v1/models, even when the mapping is hidden from that catalog.
+    # A public mapping identifies a model, never a connection. Pick the first
+    # eligible connection in the Key's saved order, including unlisted mappings.
+    matches = [model for model in models.values() if requested_model in {model.id, public_model_id(model)}]
+    if matches:
+        if len(matches) != 1:
+            return None
+        model = matches[0]
+        if model.enabled:
+            for provider in selected:
+                if provider_allows(model, provider):
+                    return DirectTarget(provider, model.upstream, model.id)
+        # A known disabled/unauthorized mapping must not fall through as raw input.
+        return None
+
+    # Accept historic provider--mapping inputs without publishing those aliases.
+    # They remain bound to their original connection and never fall through.
     for provider in providers.values():
         for model in models.values():
             if model.provider_type == provider["type"] and model_id(model, provider) == requested_model:
@@ -96,9 +115,12 @@ def validate_references(config, snapshot: dict) -> None:
             if model.provider_type != provider["type"]:
                 continue
             identity = model_id(model, provider)
-            if identity in public_ids:
+            if identity in public_ids or identity in models:
                 raise HTTPException(422, "服务商与映射组合产生重复的客户端模型 ID，请调整映射 ID")
             public_ids.add(identity)
+    names = {public_model_id(model) for model in models.values()}
+    if names & public_ids:
+        raise HTTPException(422, "客户端模型名与历史服务商映射 ID 冲突，请调整模型名")
     for key in snapshot["virtual_keys"]:
         if not key["enabled"]:
             continue
@@ -123,7 +145,6 @@ def validate_references(config, snapshot: dict) -> None:
 def catalog(config, snapshot: dict, key: dict) -> dict:
     targets = permitted_targets(config, snapshot, key)
     available = {target.model.id for target in targets.values()}
-    multiple = len(key["provider_ids"]) > 1
     entries = []
     if key["auto_enabled"]:
         policy = next((item for item in config.policies if item.id == key["policy_id"]), None)
@@ -131,10 +152,13 @@ def catalog(config, snapshot: dict, key: dict) -> dict:
         if policy is not None and set(policy.allowed_models) <= available:
             entries.append({"id": AUTOMATIC_MODEL, "object": "model", "owned_by": "auto-llm",
                             "display_name": AUTOMATIC_MODEL})
-    for identity, target in targets.items():
-        model, provider = target.model, target.provider
-        name = model.name or model.id
-        entries.append({"id": identity, "object": "model", "owned_by": provider["name"],
-                        "display_name": f"{provider['name']} / {name}" if multiple else name,
-                        "provider_id": provider["id"], "provider_name": provider["name"]})
+    seen = set()
+    for target in targets.values():
+        model = target.model
+        if model.id in seen:
+            continue
+        seen.add(model.id)
+        name = public_model_id(model)
+        entries.append({"id": name, "object": "model", "owned_by": "auto-llm",
+                        "display_name": name})
     return {"object": "list", "data": entries}

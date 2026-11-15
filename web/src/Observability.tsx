@@ -14,6 +14,7 @@ const categoryNames: Record<string, string> = {
 };
 const number = (value: number) => value.toLocaleString("zh-CN");
 const latency = (value: number | null | undefined) => value == null ? "—" : `${value.toLocaleString("zh-CN", { maximumFractionDigits: 1 })} ms`;
+const durationSeconds = (value: number | null | undefined) => value == null ? "—" : `${(value / 1000).toFixed(2)} 秒`;
 const date = (value: string) => new Date(value).toLocaleString("zh-CN", { hour12: false });
 
 function ClassifierStats({ name, real, simulated }: { name: string; real: AttemptStats; simulated: AttemptStats }) {
@@ -36,7 +37,7 @@ function ObservationRow({ record }: { record: Observation }) {
       </span>
       <time dateTime={record.created_at}>{date(record.created_at)}</time>
       <span className={`observation-outcome ${record.outcome === "failed" ? "error" : ""}`}>{outcomeNames[record.outcome]}</span>
-      <span className="num observation-latency">{latency(record.latency_ms)}</span>
+      <span className="num observation-latency">{durationSeconds(record.latency_ms)}</span>
       {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
     </button>
     {expanded && <div className="observation-detail">
@@ -155,8 +156,8 @@ export default function Observability({ managed }: { managed: boolean }) {
       <section className="panel observation-stats" aria-label="保留窗口统计">
         <div><span>窗口内请求</span><strong className="num">{snapshot ? number(snapshot.stats.total) : "—"}</strong></div>
         <div><span>失败 / 未完成</span><strong className="num">{snapshot ? `${number(snapshot.stats.outcomes.failed)} / ${number(snapshot.stats.outcomes.incomplete)}` : "—"}</strong></div>
-        <div><span>平均耗时</span><strong className="num">{latency(snapshot?.stats.avg_latency_ms)}</strong></div>
-        <div><span>P95 耗时</span><strong className="num">{latency(snapshot?.stats.p95_latency_ms)}</strong></div>
+        <div><span>平均耗时</span><strong className="num">{durationSeconds(snapshot?.stats.avg_latency_ms)}</strong></div>
+        <div><span>P95 耗时</span><strong className="num">{durationSeconds(snapshot?.stats.p95_latency_ms)}</strong></div>
       </section>
       <section className="panel observation-list" aria-busy={loading}>
         <div className="section-heading"><h2>请求明细</h2><span>{snapshot ? `第 ${page + 1} 页 · 本页 ${snapshot.records.length} 条` : "每页最多 50 条"}</span></div>

@@ -21,31 +21,36 @@ function KeyGuide({ item, data, config, os, setOs, close }: { item: VirtualKey; 
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState("");
-  const firstModel = item.provider_ids.flatMap((id) => {
-    const provider = data.providers.find((p) => p.id === id);
-    return provider ? config.models.filter((m) => item.model_ids.includes(m.id) && m.enabled && providerAllows(provider, m)).map((m) => `${provider.id}--${m.id}`) : [];
-  })[0] ?? "";
-  const [model, setModel] = useState(item.auto_enabled ? "自动优选" : firstModel);
+  const availableModels = config.models.filter((m) => item.model_ids.includes(m.id) && m.enabled &&
+    data.providers.some((p) => item.provider_ids.includes(p.id) && providerAllows(p, m)));
+  const [manualModel, setManualModel] = useState("");
+  const [modelChoice, setModelChoice] = useState(availableModels[0]?.id ?? "");
+  const selectedModel = availableModels.find((m) => m.id === modelChoice);
+  const model = item.auto_enabled ? "自动优选" : selectedModel ? selectedModel.name || selectedModel.id : manualModel.trim();
   useEffect(() => {
     if (!item.key_revealable) return;
     let current = true;
     void api<{ api_key: string }>(`/api/virtual-keys/${item.id}/reveal`, {}).then((result) => { if (current) setValue(result.api_key); }).catch(() => { if (current) setError("无法读取密钥，请关闭后重试。"); }).finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
   }, [item.id, item.key_revealable]);
-  const toml = `model_provider = "auto_llm"\nmodel = ${JSON.stringify(model)}\n\n[model_providers.auto_llm]\nname = "Auto LLM"\nbase_url = ${JSON.stringify(`${window.location.origin}/v1`)}\nmodel_catalog_url = ${JSON.stringify(`${window.location.origin}/v1/models`)}\nwire_api = "responses"\nexperimental_bearer_token = ${JSON.stringify(value)}`;
+  const toml = `model_provider = "auto_llm"\nmodel = ${JSON.stringify(model)}\n\n[features]\napi_key_model_discovery = true\n\n[model_providers.auto_llm]\nname = "Auto LLM"\nbase_url = ${JSON.stringify(`${window.location.origin}/v1`)}\nmodel_catalog_url = ${JSON.stringify(`${window.location.origin}/v1/models`)}\nwire_api = "responses"\nexperimental_bearer_token = ${JSON.stringify(value)}`;
   return <div className="modal-backdrop key-guide-backdrop" onClick={close}><section className="help-dialog key-guide" role="dialog" aria-modal="true" aria-labelledby="key-guide-title" onClick={(event) => event.stopPropagation()}>
-    <div className="dialog-heading"><div><h2 id="key-guide-title">在 Codex CLI 中使用密钥</h2><p className="muted">{item.name} · {item.key_prefix}…</p></div><button className="icon-button" autoFocus aria-label="关闭使用说明" onClick={close}><X size={18} /></button></div>
+    <div className="dialog-heading"><div><h2 id="key-guide-title">在 Codex 中使用密钥</h2><p className="muted">{item.name} · {item.key_prefix}…</p></div><button className="icon-button" autoFocus aria-label="关闭使用说明" onClick={close}><X size={18} /></button></div>
     <div className="guide-tabs" role="tablist" aria-label="操作系统">{(["macOS", "Windows", "Linux"] as const).map((platform) => <button key={platform} role="tab" aria-selected={os === platform} onClick={() => setOs(platform)}>{platform}</button>)}</div>
     <div role="tabpanel" className="guide-content">
       <p>将以下配置添加到 <code>{os === "Windows" ? "%USERPROFILE%\\.codex\\config.toml" : "~/.codex/config.toml"}</code> 的开头。已有配置请合并相应设置，避免重复。</p>
+      <p>模型列表需要开启 <code>api_key_model_discovery</code>。如果已有 <code>[features]</code>，请在该节中添加或更新此项，不要重复创建该节。</p>
       {os === "Windows" && <p className="muted">使用 WSL 时，请切换到 Linux 选项并在 WSL 内配置。</p>}
-      {!item.auto_enabled && <label className="guide-model">模型名称<input value={model} onChange={(e) => { setModel(e.target.value); setCopied(false); }} placeholder="填写已授权的上游模型名或完整映射 ID" /></label>}
+      {!item.auto_enabled && <><label className="guide-model">默认模型<select value={modelChoice} onChange={(e) => { setModelChoice(e.target.value); setCopied(false); }}>
+        {availableModels.map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
+        <option value="">手动输入上游模型名</option>
+      </select></label>{!modelChoice && <label className="guide-model">上游模型名<input value={manualModel} onChange={(e) => { setManualModel(e.target.value); setCopied(false); }} placeholder="填写已授权的上游模型名" /></label>}</>}
       {!item.key_revealable && <label className="guide-model">旧密钥无法还原，请输入原先保存的完整 Key<input type="password" autoComplete="off" value={value} onChange={(e) => { setValue(e.target.value); setCopied(false); }} /></label>}
       {loading ? <p role="status">正在读取密钥…</p> : error ? <p className="error" role="alert">{error}</p> : <><div className="guide-code-heading"><span>config.toml</span><button disabled={!value || !model.trim()} onClick={async () => { try { await navigator.clipboard.writeText(toml); setCopied(true); } catch { setCopyError("复制失败，请手动选择配置内容复制。"); } }}><Copy size={14} />{copied ? "已复制" : "复制配置"}</button></div><pre><code>{toml}</code></pre></>}
       {copyError && <p className="error" role="alert">{copyError}</p>}
-      {!model.trim() && <p className="muted">请填写已授权的模型名称后复制配置。</p>}
+      {!model.trim() && <p className="muted">请选择默认模型或填写已授权的上游模型名后复制配置。</p>}
       {!item.enabled && <p className="error">此密钥已停用，启用后才能调用。</p>}
-      <p>配置包含明文 Key，请妥善保管配置文件。保存后运行 <code>codex</code>。</p>
+      <p>配置包含明文 Key，请妥善保管配置文件。保存后运行 <code>codex</code>；桌面客户端如未加载新配置，请完全退出后重新打开。</p>
       <a href="https://developers.openai.com/codex/config-reference/" target="_blank" rel="noreferrer">Codex 官方配置参考</a>
     </div>
   </section></div>;
@@ -130,12 +135,8 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
   const selectedPolicy = config.policies.find((item) => item.id === keyDraft.policy_id);
   const selectedModels = keyDraft.auto_enabled ? config.models.filter((item) => selectedPolicy?.allowed_models.includes(item.id)) : config.models.filter((item) => keyDraft.model_ids.includes(item.id));
   const availableModels = config.models.filter((item) => item.id !== "auto" && item.enabled && data.providers.some((p) => keyDraft.provider_ids.includes(p.id) && (keyDraft.auto_enabled ? providerAllows(p, item) : providerVisible(p, item))));
-  const previewModels = keyDraft.provider_ids.flatMap((id) => {
-    const provider = data.providers.find((item) => item.id === id);
-    return provider ? selectedModels.filter((item) => item.enabled && (keyDraft.auto_enabled ? providerAllows(provider, item) : providerVisible(provider, item))).map((item) => ({
-      id: `${provider.id}--${item.id}`, name: keyDraft.provider_ids.length > 1 ? `${provider.name} / ${modelLabel(item)}` : modelLabel(item),
-    })) : [];
-  });
+  const previewModels = selectedModels.filter((item) => availableModels.some((model) => model.id === item.id))
+    .map((item) => ({ id: item.id, name: modelLabel(item) }));
   const invalidCandidates = keyDraft.auto_enabled ? selectedModels.filter((item) => !availableModels.some((allowed) => allowed.id === item.id)) : [];
   const policyIncomplete = !!selectedPolicy && selectedModels.length !== selectedPolicy.allowed_models.length;
   function fail(err: unknown) {

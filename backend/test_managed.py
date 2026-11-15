@@ -211,7 +211,7 @@ class ManagedApiTests(unittest.TestCase):
         with patch.object(main, "ACCESS_STORE", access):
             catalog = self.client.get("/v1/models", headers={"Authorization": f"Bearer {token}"})
         self.assertEqual(catalog.status_code, 200)
-        self.assertEqual({item["id"] for item in catalog.json()["data"]}, {"business--sol"})
+        self.assertEqual({item["id"] for item in catalog.json()["data"]}, {"sol"})
         for model in config["models"]:
             if model["id"] == "sol":
                 model["upstream"] = "external-upstream-alias"

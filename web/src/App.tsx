@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   Check,
   ChevronRight,
+  CircleAlert,
   CircleHelp,
   GitBranch,
   Layers3,
@@ -175,9 +176,10 @@ export default function App() {
   const policy =
     config?.policies.find((item) => item.id === policyId) ??
     config?.policies.find((item) => item.id === config.default_policy);
+  const showNavigation = !!auth && (auth.mode === "demo" || auth.authenticated);
   return (
     <div className="app-shell">
-      <aside className="sidebar" aria-label="主导航">
+      {showNavigation && <aside className="sidebar" aria-label="主导航">
         <a className="brand-mark" href="#overview" aria-label="Auto LLM 首页">
           <svg viewBox="0 0 28 28" aria-hidden="true">
             <path d="M3 23 14 4l11 19M8 16h12M14 16v7" />
@@ -213,19 +215,19 @@ export default function App() {
             </button>
           )}
         </div>
-      </aside>
+      </aside>}
       <main>
-        <select className="mobile-navigation" aria-label="页面导航" value={view} onChange={(event) => navigate(event.target.value as View)}>
+        {showNavigation && <select className="mobile-navigation" aria-label="页面导航" value={view} onChange={(event) => navigate(event.target.value as View)}>
           {views.filter((item) => auth?.mode === "managed" || !["providers", "keys"].includes(item.id)).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-        </select>
+        </select>}
         <header className="topbar">
           <a href="#overview" className="wordmark">
             Auto LLM <span>/</span>
           </a>
-          <span className="scope">
+          {showNavigation && <span className="scope">
             本地工作区 <ChevronRight size={13} />{" "}
             {views.find((item) => item.id === view)?.label}
-          </span>
+          </span>}
           <div className="auth-actions">
             <button className="demo-label" onClick={() => setHelp(true)}>
               {auth?.mode === "managed" ? "管理模式 · Responses 代理" : `Demo · 无鉴权 / ${decision?.configured || decision?.luna?.configured ? "分类服务已配置" : "业务模拟"}`}
@@ -456,19 +458,41 @@ function Login({ configured, notice, onLogin }: { configured: boolean; notice: s
     }
   }
   return (
-    <section className="panel login-panel">
-      <h1>管理员登录</h1>
-      {notice && <p role="status">{notice}</p>}
-      {configured ? (
-        <form onSubmit={submit}>
-          <p>登录后管理策略和决策配置。</p>
-          <label>管理员密码<input name="password" type="password" autoComplete="current-password" autoFocus required /></label>
-          {error && <p className="error" role="alert">{error}</p>}
-          <button className="primary-button" type="submit" disabled={running}>{running ? "登录中…" : "登录"}</button>
-        </form>
-      ) : (
-        <p>服务端尚未配置管理员密码哈希，请由管理员在服务端设置后重试。网页不会保存或设置管理员密钥。</p>
-      )}
+    <section className="login-panel">
+      <div className="login-intro">
+        <div>
+          <p className="login-product">
+            <svg viewBox="0 0 28 28" aria-hidden="true">
+              <path d="M3 23 14 4l11 19M8 16h12M14 16v7" />
+            </svg>
+            Auto LLM <span>管理控制台</span>
+          </p>
+          <h1>让每个请求，<br />找到合适的模型。</h1>
+          <p className="login-description">在一个地方管理模型、上游与路由策略。</p>
+        </div>
+        <div className="login-flow" aria-label="请求经过路由决策后转发至模型">
+          <span>请求</span><ArrowRight size={16} aria-hidden="true" />
+          <span>路由决策</span><ArrowRight size={16} aria-hidden="true" />
+          <span>模型</span>
+        </div>
+      </div>
+      <div className="login-form-side">
+        <div className="login-form-content">
+          <h2>管理员登录</h2>
+          <p className="login-form-description">输入管理员密码，进入管理控制台。</p>
+          {notice && <p className="login-notice" role="status">{notice}</p>}
+          {configured ? (
+            <form onSubmit={submit} aria-busy={running}>
+              <label>管理员密码<input name="password" type="password" autoComplete="current-password" autoFocus required placeholder="请输入管理员密码" aria-invalid={error ? true : undefined} aria-describedby={error ? "login-error" : undefined} /></label>
+              {error && <p className="error" id="login-error" role="alert"><CircleAlert size={16} aria-hidden="true" />{error}</p>}
+              <button className="primary-button" type="submit" disabled={running}>{running ? "登录中…" : "登录"}{running ? <Loader2 className="spin" size={16} aria-hidden="true" /> : <ArrowRight size={16} aria-hidden="true" />}</button>
+            </form>
+          ) : (
+            <p className="login-notice">服务端尚未配置管理员密码哈希，请由管理员在服务端设置后重试。网页不会保存或设置管理员密钥。</p>
+          )}
+        </div>
+        <p className="login-footnote">仅限管理员访问 <span>·</span> 客户端使用虚拟 API Key</p>
+      </div>
     </section>
   );
 }

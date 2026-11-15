@@ -18,6 +18,7 @@ import httpx
 from fastapi import HTTPException
 
 from backend.tls import system_ssl_context
+from backend.access_runtime import public_model_id
 
 CATALOG_URL = "https://raw.githubusercontent.com/openai/codex/main/codex-rs/models-manager/models.json"
 DOCS_ROOT = "https://developers.openai.com/api/docs/models/"
@@ -160,9 +161,10 @@ class ModelCatalog:
     def enrich(self, catalog: dict, targets: dict) -> dict:
         """Both OpenAI's data wrapper and Codex's models wrapper, with identical grants."""
         models = []
+        by_mapping = {public_model_id(target.model): target for target in targets.values()}
         for entry in catalog["data"]:
-            upstreams = ([targets[entry["id"]].model.upstream] if entry["id"] in targets else
-                         [target.model.upstream for target in targets.values()])
+            upstreams = ([by_mapping[entry["id"]].model.upstream] if entry["id"] in by_mapping else
+                         [target.model.upstream for target in by_mapping.values()])
             metadata = self.reasoning_metadata(upstreams)
             entry.update(metadata)
             entry["api_supported_reasoning_efforts"] = self.common_api_efforts(upstreams)

@@ -103,13 +103,46 @@ class CatalogApiTests(AccessApiFixture):
         key = await self.make_key(models=["sol-a"])
         response = await self.models(key["api_key"])
         data = response.json()
-        self.assertEqual([item["id"] for item in data["data"]], ["alpha--sol-a"])
-        self.assertEqual([item["slug"] for item in data["models"]], ["alpha--sol-a"])
+        self.assertEqual([item["id"] for item in data["data"]], ["auto-sol"])
+        self.assertEqual([item["slug"] for item in data["models"]], ["auto-sol"])
         self.assertEqual(data["models"][0]["default_reasoning_level"], "medium")
         self.assertEqual([v["effort"] for v in data["models"][0]["supported_reasoning_levels"]], ["low", "medium", "high"])
         self.assertNotIn(key["api_key"], response.text)
         self.assertNotIn("synthetic-provider-alpha-secret", response.text)
         self.assertEqual(self.calls, [])
+
+    async def test_client_version_does_not_change_catalog_identity_visibility_or_efforts(self):
+        key = await self.make_key(auto=True, policy="policy-alpha")
+        baseline = (await self.models(key["api_key"])).json()
+        for version in ("0.164.0", "unknown-client"):
+            response = await self.models(key["api_key"], client_version=version)
+            self.assertEqual(response.json(), baseline)
+        self.assertEqual([m["id"] for m in baseline["data"]], [m["slug"] for m in baseline["models"]])
+        for entry, model in zip(baseline["data"], baseline["models"]):
+            self.assertEqual(entry["display_name"], model["display_name"])
+            self.assertEqual(model["visibility"], "list")
+            self.assertTrue(model["supported_in_api"])
+            self.assertEqual(entry["supported_reasoning_levels"], model["supported_reasoning_levels"])
+        self.assertEqual(self.calls, [])
+        self.classify.assert_not_awaited()
+
+    async def test_empty_and_multi_provider_catalogs_preserve_both_wrappers(self):
+        empty = await self.make_key(models=[])
+        multiple = await self.make_key(providers=["alpha", "beta"], models=["sol-a"])
+        empty_catalog = (await self.models(empty["api_key"])).json()
+        self.assertEqual(empty_catalog["data"], [])
+        self.assertEqual(empty_catalog["models"], [])
+        full = (await self.models(multiple["api_key"])).json()
+        self.assertEqual([m["slug"] for m in full["models"]], ["auto-sol"])
+        for entry, model in zip(full["data"], full["models"]):
+            self.assertEqual(entry["id"], model["slug"])
+            self.assertEqual(entry["display_name"], model["display_name"])
+            self.assertEqual(entry["owned_by"], "auto-llm")
+            self.assertNotIn("provider_name", entry)
+            self.assertNotIn("provider_id", entry)
+        self.assertEqual((await self.models("synthetic-invalid-key")).status_code, 401)
+        self.assertEqual(self.calls, [])
+        self.classify.assert_not_awaited()
 
     async def test_known_invalid_effort_is_rejected_before_upstream(self):
         key = await self.make_key()

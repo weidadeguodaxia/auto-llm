@@ -1,0 +1,46 @@
+{
+  "source": "offline_fixture",
+  "versions": {},
+  "config_read": {
+    "result": {
+      "config": {
+        "model_provider": "auto_llm",
+        "model": "自动优选",
+        "model_providers": {
+          "auto_llm": { "model_catalog_url": "https://example.test/v1/models" }
+        }
+      }
+    }
+  },
+  "catalog": {
+    "models": [
+      {
+        "slug": "自动优选",
+        "display_name": "自动优选",
+        "visibility": "list",
+        "default_reasoning_level": "medium",
+        "supported_reasoning_levels": [{ "effort": "medium" }]
+      }
+    ]
+  },
+  "model_list": {
+    "result": {
+      "data": [
+        {
+          "id": "自动优选",
+          "displayName": "自动优选",
+          "hidden": false,
+          "defaultReasoningEffort": "medium",
+          "supportedReasoningEfforts": [{ "reasoningEffort": "medium" }]
+        }
+      ],
+      "nextCursor": null
+    }
+  },
+  "picker": {
+    "custom_catalog_recognized": false,
+    "custom_provider_recognized": false,
+    "before": [{ "id": "自动优选", "displayName": "自动优选", "hidden": false }],
+    "after": []
+  }
+}

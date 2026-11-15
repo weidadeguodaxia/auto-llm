@@ -126,6 +126,23 @@ class AutomaticContinuationTests(AccessApiFixture):
             self.assertEqual(new_task.status_code, 200, new_task.text)
             self.assertEqual(self.classify.await_count, 2)
 
+    async def test_public_candidate_ids_keep_original_internal_connection(self):
+        await self.setup_auto()
+        key = next(k for k in self.access.snapshot()["virtual_keys"] if k["auto_enabled"])
+        self.access.update_key(key["id"], {"provider_ids": ["alpha", "beta"]}, self.access.revision)
+        with patch.object(self.proxy, "transport", httpx.MockTransport(self.tool_upstream)):
+            first = await self.send_auto(self.first, allowed_models=["sol-a"])
+            self.assertEqual(first.status_code, 200, first.text)
+            self.classify.reset_mock()
+            continued = await self.send_auto(self.first + self.output, allowed_models=["sol-a"])
+            self.assertEqual(continued.status_code, 200, continued.text)
+            self.access.update_provider("alpha", {"enabled": False}, self.access.revision)
+            refused = await self.send_auto(self.first + self.output, allowed_models=["sol-a"])
+            self.assertEqual(refused.status_code, 403, refused.text)
+            self.assertEqual(len(self.calls), 2)
+            self.assertTrue(all(call.url.host == "alpha.example.test" for call in self.calls))
+            self.classify.assert_not_awaited()
+
     async def test_parallel_tasks_and_initial_string_input_do_not_cross_routes(self):
         await self.setup_auto()
         second_task = [{'role': 'user', 'content': 'second independent task'}]

@@ -13,11 +13,11 @@ systemctl --user status auto-llm.service
 journalctl --user -u auto-llm.service -n 100 --no-pager
 ```
 
-服务可通过 `systemctl --user start auto-llm.service` 启动，停止或重启时分别将 `start` 改为 `stop` 或 `restart`。工作区修改不会自动进入发布快照；部署结构、备份及回退边界见 [部署说明](docs/deployment.md)，服务单元见 [deploy/auto-llm.service](deploy/auto-llm.service)。
+服务可通过 `systemctl --user start auto-llm.service` 启动，停止或重启时分别将 `start` 改为 `stop` 或 `restart`。工作区修改不会自动进入发布快照；首次安装、HTTPS、快照升级、备份及回退步骤见 [部署指南](docs/deployment.md)，历次上线证据见 [部署历史](docs/deployment-history.md)，服务单元见 [deploy/auto-llm.service](deploy/auto-llm.service)。
 
 ### 新环境手动启动
 
-需要 Python 3.11+、Node.js 18+ 和 npm。在项目根目录安装依赖并构建前端：
+需要 Python 3.11+、与前端锁文件兼容的 Node.js（建议使用仍受维护的 LTS）和 npm。在项目根目录安装依赖并构建前端：
 
 ```bash
 python3 -m venv .venv
@@ -44,13 +44,15 @@ export AUTO_LLM_MODE=managed
 2. 在厂商类型下配置客户端模型名称与上游模型名称的映射；同类型服务商共享映射。
 3. 配置路由策略、任务等级职责和 Jev/备用分类器连接。连接测试及真实分类可能产生上游费用，须显式触发。
 4. 创建虚拟 API Key，选择允许的服务商与目录展示模型；需要自动选模时启用“自动优选”并绑定策略。新 Key 可由管理员主动查看；旧摘要 Key 继续有效但无法还原明文。
-5. 客户端使用该虚拟 Key 访问 `/v1/models` 和 `/v1/responses`。具体映射使用 `provider_id--mapping.id`；自动入口为 `自动优选`。
+5. 客户端使用该虚拟 Key 访问 `/v1/models` 和 `/v1/responses`。具体模型使用目录中的客户端模型名；自动入口为 `自动优选`。客户端只面对 AutoLLM，上游连接由服务端选择。
 
 模型勾选控制目录展示；直接请求以所选服务商和其白名单为准。自动优选受绑定策略候选和已授权服务商共同限制，不会因客户端参数扩大权限。服务支持流式与非流式 Responses，并透传工具、图片和 reasoning 等字段。完整无状态工具续轮沿用同一模型和服务商，归属持久化并重新校验授权；后台任务、`previous_response_id`、`conversation` 和单独“继续”的任务续接尚不支持。详细规则见 [管理与业务代理](docs/managed.md) 和 [模型目录](docs/model-catalog.md)。
 
 运行记录提供安全的分类来源、结果、耗时和失败原因；使用统计按虚拟 Key 记录请求、用量和估算费用。参见 [运行记录](docs/observability.md)、[使用统计](docs/usage-statistics.md) 和 [容量与持久化](docs/capacity.md)。
 
 2026-11-15 使用 Codex CLI 0.164.0 完成真实 Jev 四档定向选模及业务调用，也验证了自动优选的工具续轮；具体条件见 [可复跑实例](examples/codex-auto-selection/README.md) 和 [实测结果](examples/codex-auto-selection/RESULTS.md)。这些定向结果不代表所有上游、图片生成、故障回退或客户端场景均已验收。
+
+Codex Desktop 模型选择器为空时，按 [分层诊断说明](docs/codex-desktop-diagnostics.md) 采样并生成脱敏报告。后端 `model/list` 能解析目录不等于桌面过滤正确；当前使用说明和相关已验证条件见 [管理与业务代理](docs/managed.md) 及 [部署历史](docs/deployment-history.md)。
 
 ## 开发与验证
 

@@ -38,8 +38,8 @@ class VirtualProxyTests(AccessApiFixture):
         second_catalog = await self.models(second["api_key"])
         self.assertEqual(first_catalog.status_code, 200, first_catalog.text)
         self.assertEqual(second_catalog.status_code, 200, second_catalog.text)
-        self.assertEqual({row["id"] for row in first_catalog.json()["data"]}, {"alpha--sol-a"})
-        self.assertEqual({row["id"] for row in second_catalog.json()["data"]}, {"beta--sol-b"})
+        self.assertEqual({row["id"] for row in first_catalog.json()["data"]}, {"auto-sol"})
+        self.assertEqual({row["id"] for row in second_catalog.json()["data"]}, {"auto-sol-b"})
         self.assertEqual(first_catalog.headers["cache-control"], "no-store")
         self.assertEqual(second_catalog.headers["cache-control"], "no-store")
         self.assertEqual(self.calls, [])
@@ -47,21 +47,25 @@ class VirtualProxyTests(AccessApiFixture):
         for token in (first["api_key"], second["api_key"]):
             self.assertNotIn(token, first_catalog.text + second_catalog.text)
 
-    async def test_shared_mapping_has_distinct_ids_and_provider_display_names(self):
+    async def test_shared_mapping_is_deduplicated_without_provider_disclosure(self):
         key = await self.make_key(providers=["alpha", "beta"], models=["sol-a", "sol-b"])
         catalog = await self.models(key["api_key"])
         self.assertEqual(catalog.status_code, 200, catalog.text)
         rows = {row["id"]: row for row in catalog.json()["data"]}
-        self.assertEqual(set(rows), {"alpha--sol-a", "alpha--sol-b", "beta--sol-a", "beta--sol-b"})
-        self.assertIn("服务商甲", rows["alpha--sol-a"]["display_name"])
-        self.assertIn("服务商乙", rows["beta--sol-b"]["display_name"])
-        self.assertIn("auto-sol", rows["alpha--sol-a"]["display_name"])
+        self.assertEqual(set(rows), {"auto-sol", "auto-sol-b"})
+        self.assertEqual(rows["auto-sol"]["display_name"], "auto-sol")
+        for model in catalog.json()["data"]:
+            self.assertEqual(model["owned_by"], "auto-llm")
+            self.assertNotIn("provider_id", model)
+            self.assertNotIn("provider_name", model)
+        for private in ("服务商甲", "服务商乙", "alpha--", "beta--", "alpha.example.test", "beta.example.test"):
+            self.assertNotIn(private, catalog.text)
         self.assertEqual(self.calls, [])
 
     async def test_direct_request_uses_selected_provider_key_and_preserves_payload(self):
         key = await self.make_key(providers=["alpha", "beta"], models=["sol-a", "sol-b"])
         body = {
-            "model": "beta--sol-b", "input": [{"role": "user", "content": [
+            "model": "sol-b", "input": [{"role": "user", "content": [
                 {"type": "input_text", "text": "synthetic request"},
                 {"type": "input_image", "image_url": "data:image/png;base64,c3ludGhldGlj"},
             ]}], "reasoning": {"effort": "xhigh", "summary": "auto"},
@@ -73,7 +77,7 @@ class VirtualProxyTests(AccessApiFixture):
         }
         response = await self.post(key["api_key"], body)
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["model"], "beta--sol-b")
+        self.assertEqual(response.json()["model"], "sol-b")
         self.assertEqual(len(self.calls), 1)
         sent = self.calls[0]
         self.assertEqual(sent.method, "POST")
@@ -86,7 +90,7 @@ class VirtualProxyTests(AccessApiFixture):
 
     async def test_direct_request_cannot_use_other_key_scope_or_legacy_alias(self):
         key = await self.make_key(models=["sol-a"])
-        for model in ("beta--sol-b", "sol-a", "legacy", "auto", "policy-alpha", "自动优选"):
+        for model in ("beta--sol-b", "legacy", "auto", "policy-alpha", "自动优选"):
             response = await self.post(key["api_key"], {"model": model, "input": "synthetic task"})
             self.assertEqual(response.status_code, 403, response.text)
         self.assertEqual(self.calls, [])
@@ -128,7 +132,7 @@ class VirtualProxyTests(AccessApiFixture):
     async def test_listed_mapping_can_be_blocked_by_provider_whitelist(self):
         token = self.direct_key(providers=["alpha"], models=["sol-b"])
         catalog = await self.models(token)
-        self.assertEqual({row["id"] for row in catalog.json()["data"]}, {"alpha--sol-b"})
+        self.assertEqual({row["id"] for row in catalog.json()["data"]}, {"auto-sol-b"})
         blocked = await self.post(token, {"model": "alpha--sol-b", "input": "synthetic task"})
         self.assertEqual(blocked.status_code, 403, blocked.text)
         self.assertEqual(self.calls, [])
@@ -173,7 +177,7 @@ class VirtualProxyTests(AccessApiFixture):
         catalog = await self.models(key["api_key"])
         self.assertEqual(catalog.status_code, 200, catalog.text)
         rows = {row["id"]: row for row in catalog.json()["data"]}
-        self.assertEqual(set(rows), {"自动优选", "alpha--sol-a", "alpha--luna-a"})
+        self.assertEqual(set(rows), {"自动优选", "auto-sol", "auto-luna"})
         self.assertEqual(rows["自动优选"]["display_name"], "自动优选")
         result = await self.post(key["api_key"], {"model": "自动优选", "input": "inspect the requested task"})
         self.assertEqual(result.status_code, 200, result.text)
@@ -204,7 +208,7 @@ class VirtualProxyTests(AccessApiFixture):
                                        headers={**self.write_headers, "If-Match": initial.headers["etag"]})
         self.assertEqual(result.status_code, 200, result.text)
         catalog = await self.models(created["api_key"])
-        self.assertEqual({row["id"] for row in catalog.json()["data"]}, {"自动优选", "alpha--sol-a"})
+        self.assertEqual({row["id"] for row in catalog.json()["data"]}, {"自动优选", "auto-sol"})
         direct = await self.post(created["api_key"], {"model": "alpha--luna-a", "input": "synthetic task"})
         self.assertEqual(direct.status_code, 200, direct.text)
         self.assertEqual(json.loads(self.calls[-1].content)["model"], "up-a-luna")
@@ -253,7 +257,7 @@ class VirtualProxyTests(AccessApiFixture):
             headers={**self.write_headers, "If-Match": initial.headers["etag"]})
         self.assertEqual(saved.status_code, 200, saved.text)
         catalog = await self.models(created["api_key"])
-        self.assertEqual({row["id"] for row in catalog.json()["data"]}, {"自动优选", "alpha--sol-a", "alpha--luna-a"})
+        self.assertEqual({row["id"] for row in catalog.json()["data"]}, {"自动优选", "auto-sol", "auto-luna"})
         result = await self.post(created["api_key"], {"model": "自动优选", "input": "inspect requested task"})
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(result.json()["model"], "自动优选")
@@ -271,7 +275,7 @@ class VirtualProxyTests(AccessApiFixture):
         self.assertEqual(catalog.status_code, 200, catalog.text)
         self.assertEqual(catalog.json()["data"], [])
         remaining = await self.models(mixed["api_key"])
-        self.assertEqual({row["id"] for row in remaining.json()["data"]}, {"beta--sol-b"})
+        self.assertEqual({row["id"] for row in remaining.json()["data"]}, {"auto-sol-b"})
         for token, model in ((single["api_key"], "自动优选"), (single["api_key"], "alpha--sol-a"),
                              (mixed["api_key"], "自动优选")):
             denied = await self.post(token, {"model": model, "input": "inspect requested task"})
@@ -282,7 +286,7 @@ class VirtualProxyTests(AccessApiFixture):
             headers=self.write_headers)
         self.assertEqual(restored.status_code, 200, restored.text)
         catalog = await self.models(single["api_key"])
-        self.assertEqual({row["id"] for row in catalog.json()["data"]}, {"自动优选", "alpha--sol-a", "alpha--luna-a"})
+        self.assertEqual({row["id"] for row in catalog.json()["data"]}, {"自动优选", "auto-sol", "auto-luna"})
         mixed_catalog = await self.models(mixed["api_key"])
         self.assertIn("自动优选", {row["id"] for row in mixed_catalog.json()["data"]})
         response = await self.post(single["api_key"], {"model": "自动优选", "input": "inspect requested task"})

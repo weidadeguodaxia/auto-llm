@@ -44,6 +44,27 @@ class AccessBoundaryTests(AccessApiFixture):
         self.assertEqual(self.config_store.load(), before)
         self.assertEqual(self.calls, [])
 
+    async def test_mapping_cannot_shadow_a_legacy_connection_alias(self):
+        await self.login()
+        candidate = deepcopy(self.config.model_dump())
+        candidate["models"].append({"id": "alpha--sol-a", "name": "Ambiguous alias",
+                                    "upstream": "up-a-luna", "description": "synthetic"})
+        response = await self.client.put("/api/config", json=candidate,
+                     headers={**self.write_headers, "If-Match": '"1"'})
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertEqual(self.config_store.revision, 1)
+        self.assertEqual(self.calls, [])
+
+    async def test_public_name_cannot_shadow_existing_ids_or_automatic_selector(self):
+        await self.login()
+        for name in ("luna-a", "自动优选", "alpha--sol-a"):
+            candidate = deepcopy(self.config.model_dump())
+            next(model for model in candidate["models"] if model["id"] == "sol-a")["name"] = name
+            response = await self.client.put("/api/config", json=candidate,
+                         headers={**self.write_headers, "If-Match": '"1"'})
+            self.assertEqual(response.status_code, 422, (name, response.text))
+            self.assertEqual(self.config_store.revision, 1)
+
     async def test_upstream_catalog_cannot_reveal_its_outbound_credential(self):
         await self.login()
         secret = "synthetic-provider-alpha-secret"
