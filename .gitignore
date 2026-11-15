@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+web/node_modules/
+web/dist/
+*.tsbuildinfo
+.taste-skill/
+.demo/
+.env
+.env.*
+litellm.txt
+
+# Non-secret managed configuration revisions
+var/
+.deploy/

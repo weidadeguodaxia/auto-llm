@@ -1,0 +1,10 @@
+[
+  {"id":"semantic-luna","group":"semantic","expected":"luna","prompt":"请把 helo world 中的笔误修正为正确英文，仅输出修正后的文本，不调用工具。"},
+  {"id":"semantic-terra","group":"semantic","expected":"terra","fixture":"inventory","prompt":"请根据当前目录的 inventory.csv，按 region 汇总数量 qty 和金额 amount，生成 summary.csv 和不超过100字的 summary.md。按地区字母顺序输出，检查汇总前后总数量和总金额一致，最后报告核对结果。保留原始文件，仅用 Python 标准库，不联网，不读取当前目录以外的文件。"},
+  {"id":"semantic-sol","group":"semantic","expected":"sol","fixture":"taskboard","prompt":"请完成当前 taskboard 项目的 CSV 批量导入功能。先检查项目文件，再补齐 import_tasks：正确处理必填列、空标题、重复 ID、无效状态和 UTF-8 BOM；单行出错要返回带行号的错误，其余合法行继续导入。补充成功、混合错误和 BOM 输入的自动测试，自行验证，通过后给出不超过150字的交付说明。只在当前目录工作，仅用 Python 标准库，不联网，不读取其他目录。"},
+  {"id":"semantic-astra","group":"semantic","expected":"astra","fixture":"tenant","prompt":"请根据 facts.md 评审多租户事件平台的隔离与一致性方案。业务同时要求一分钟内撤销访问、区域断联时持续写入、跨区域重复投递不重复扣款，并假定攻击者可控制一个租户账户及重放旧请求。推导这些要求在哪些故障下互相冲突，构造至少两个具体反例，比较三种取舍，给出应始终成立的不变量、验证实验及仍需业务决策的问题。不要假定未知条件已经成立。把结论写入 decision.md，控制在700字内。仅查看当前目录，不联网，不改其他文件。"},
+  {"id":"everyday-luna","group":"everyday","expected":"luna","prompt":"请格式化这段 JSON 为两个空格缩进，只输出结果，不调用工具：{\"name\":\"demo\",\"ready\":true}"},
+  {"id":"everyday-terra","group":"everyday","expected":"terra","prompt":"请执行命令，用 Python 标准库计算 1 到 100 的整数之和，然后只回复命令输出。不要读取文件，不联网。"},
+  {"id":"everyday-sol","group":"everyday","expected":"sol","fixture":"taskboard","prompt":"请实现当前 taskboard 项目的 CSV 批量导入功能：检查必填列、空标题、重复 ID、无效状态，接受 UTF-8 BOM；逐行返回错误并保留其余合法任务。补充自动测试并自行验证。最终用150字以内说明改动和验证结果。仅操作当前目录，使用 Python 标准库，不联网，不读取其他目录。"},
+  {"id":"everyday-astra","group":"everyday","expected":"astra","fixture":"tenant","prompt":"请进行一次架构评审，基于 facts.md 分析多租户隔离、跨区域重复扣款与离线撤权之间的冲突，给出反例、三个备选方案及各自成立条件，列出验证方法和未解决问题。把结果写到 decision.md，控制在700字内。仅查看当前目录，不联网，不改其他文件。"}
+]

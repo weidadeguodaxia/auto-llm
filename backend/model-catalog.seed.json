@@ -1,0 +1,367 @@
+{
+  "source": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/models-manager/models.json",
+  "synced_at": 1794677836.298195,
+  "models": {
+    "gpt-6-astra": {
+      "codex_levels": [
+        {
+          "effort": "low",
+          "description": "low"
+        },
+        {
+          "effort": "medium",
+          "description": "medium"
+        },
+        {
+          "effort": "high",
+          "description": "high"
+        },
+        {
+          "effort": "xhigh",
+          "description": "xhigh"
+        },
+        {
+          "effort": "max",
+          "description": "max"
+        }
+      ],
+      "codex_default": "low",
+      "context_window": 272000,
+      "api_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "api_default": null,
+      "api_source": "https://developers.openai.com/api/docs/models/gpt-6-astra",
+      "api_verified_at": 1794677835.2264364
+    },
+    "gpt-6.1-sol": {
+      "codex_levels": [
+        {
+          "effort": "low",
+          "description": "low"
+        },
+        {
+          "effort": "medium",
+          "description": "medium"
+        },
+        {
+          "effort": "high",
+          "description": "high"
+        },
+        {
+          "effort": "xhigh",
+          "description": "xhigh"
+        },
+        {
+          "effort": "max",
+          "description": "max"
+        }
+      ],
+      "codex_default": "low",
+      "context_window": 272000,
+      "api_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "api_default": "medium",
+      "api_source": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
+      "api_verified_at": 1794677835.4038153
+    },
+    "gpt-6.1-terra": {
+      "codex_levels": [
+        {
+          "effort": "low",
+          "description": "low"
+        },
+        {
+          "effort": "medium",
+          "description": "medium"
+        },
+        {
+          "effort": "high",
+          "description": "high"
+        },
+        {
+          "effort": "xhigh",
+          "description": "xhigh"
+        },
+        {
+          "effort": "max",
+          "description": "max"
+        }
+      ],
+      "codex_default": "low",
+      "context_window": 500000,
+      "api_efforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "api_default": "medium",
+      "api_source": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
+      "api_verified_at": 1794677835.2178545
+    },
+    "gpt-6-sol": {
+      "codex_levels": [
+        {
+          "effort": "low",
+          "description": "low"
+        },
+        {
+          "effort": "medium",
+          "description": "medium"
+        },
+        {
+          "effort": "high",
+          "description": "high"
+        },
+        {
+          "effort": "xhigh",
+          "description": "xhigh"
+        },
+        {
+          "effort": "max",
+          "description": "max"
+        }
+      ],
+      "codex_default": "medium",
+      "context_window": 272000,
+      "api_efforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "api_default": "medium",
+      "api_source": "https://developers.openai.com/api/docs/models/gpt-6-sol",
+      "api_verified_at": 1794677835.6371396
+    },
+    "gpt-6-luna": {
+      "codex_levels": [
+        {
+          "effort": "low",
+          "description": "low"
+        },
+        {
+          "effort": "medium",
+          "description": "medium"
+        },
+        {
+          "effort": "high",
+          "description": "high"
+        },
+        {
+          "effort": "xhigh",
+          "description": "xhigh"
+        },
+        {
+          "effort": "max",
+          "description": "max"
+        }
+      ],
+      "codex_default": "medium",
+      "context_window": 272000,
+      "api_efforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "api_default": "medium",
+      "api_source": "https://developers.openai.com/api/docs/models/gpt-6-luna",
+      "api_verified_at": 1794677835.6515605
+    },
+    "gpt-5.6-sol": {
+      "codex_levels": [
+        {
+          "effort": "low",
+          "description": "low"
+        },
+        {
+          "effort": "medium",
+          "description": "medium"
+        },
+        {
+          "effort": "high",
+          "description": "high"
+        },
+        {
+          "effort": "xhigh",
+          "description": "xhigh"
+        },
+        {
+          "effort": "max",
+          "description": "max"
+        }
+      ],
+      "codex_default": "low",
+      "context_window": 272000
+    },
+    "gpt-5.6-terra": {
+      "codex_levels": [
+        {
+          "effort": "low",
+          "description": "low"
+        },
+        {
+          "effort": "medium",
+          "description": "medium"
+        },
+        {
+          "effort": "high",
+          "description": "high"
+        },
+        {
+          "effort": "xhigh",
+          "description": "xhigh"
+        },
+        {
+          "effort": "max",
+          "description": "max"
+        }
+      ],
+      "codex_default": "medium",
+      "context_window": 272000
+    },
+    "gpt-5.6-luna": {
+      "codex_levels": [
+        {
+          "effort": "low",
+          "description": "low"
+        },
+        {
+          "effort": "medium",
+          "description": "medium"
+        },
+        {
+          "effort": "high",
+          "description": "high"
+        },
+        {
+          "effort": "xhigh",
+          "description": "xhigh"
+        },
+        {
+          "effort": "max",
+          "description": "max"
+        }
+      ],
+      "codex_default": "medium",
+      "context_window": 272000
+    },
+    "gpt-daybreak-blue-latest": {
+      "codex_levels": [
+        {
+          "effort": "low",
+          "description": "low"
+        },
+        {
+          "effort": "medium",
+          "description": "medium"
+        },
+        {
+          "effort": "high",
+          "description": "high"
+        },
+        {
+          "effort": "xhigh",
+          "description": "xhigh"
+        },
+        {
+          "effort": "max",
+          "description": "max"
+        }
+      ],
+      "codex_default": "low",
+      "context_window": 272000
+    },
+    "gpt-daybreak-red-latest": {
+      "codex_levels": [
+        {
+          "effort": "low",
+          "description": "low"
+        },
+        {
+          "effort": "medium",
+          "description": "medium"
+        },
+        {
+          "effort": "high",
+          "description": "high"
+        },
+        {
+          "effort": "xhigh",
+          "description": "xhigh"
+        },
+        {
+          "effort": "max",
+          "description": "max"
+        }
+      ],
+      "codex_default": "medium",
+      "context_window": 372000
+    },
+    "gpt-5.5": {
+      "codex_levels": [
+        {
+          "effort": "low",
+          "description": "low"
+        },
+        {
+          "effort": "medium",
+          "description": "medium"
+        },
+        {
+          "effort": "high",
+          "description": "high"
+        },
+        {
+          "effort": "xhigh",
+          "description": "xhigh"
+        }
+      ],
+      "codex_default": "medium",
+      "context_window": 272000
+    },
+    "codex-auto-review": {
+      "codex_levels": [
+        {
+          "effort": "low",
+          "description": "low"
+        },
+        {
+          "effort": "medium",
+          "description": "medium"
+        },
+        {
+          "effort": "high",
+          "description": "high"
+        },
+        {
+          "effort": "xhigh",
+          "description": "xhigh"
+        },
+        {
+          "effort": "max",
+          "description": "max"
+        }
+      ],
+      "codex_default": "medium",
+      "context_window": 272000
+    }
+  }
+}

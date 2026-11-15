@@ -1,0 +1,148 @@
+"""Capability synchronization and client catalogs, with no real credentials or network."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import httpx
+
+from backend.model_catalog import (CATALOG_URL, DOCS_ROOT, ModelCatalog, UnsupportedEffort,
+                                   parse_api_efforts, parse_official)
+from backend.test_access_api import AccessApiFixture, main
+
+
+def row(efforts=("low", "medium", "high"), *, api=None):
+    return {"codex_levels": [{"effort": effort, "description": effort} for effort in efforts],
+            "codex_default": "medium", "api_efforts": list(api or efforts)}
+
+
+class CatalogUnitTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = Path(self.directory.name) / "models.json"
+        self.catalog = ModelCatalog(self.path)
+
+    def test_api_document_parser_requires_explicit_complete_effort_list(self):
+        parsed = parse_api_efforts("reasoning.effort supports <code>none</code>, low, medium (default), high, xhigh, and max.")
+        self.assertEqual(parsed, (["none", "low", "medium", "high", "xhigh", "max"], "medium"))
+        self.assertEqual(parse_api_efforts("Reasoning.effort supports: low, medium and high."),
+                         (["low", "medium", "high"], None))
+        for text in ("supports all levels", "reasoning.effort supports low and a future value.",
+                     "reasoning.effort supports low, low, high."):
+            self.assertIsNone(parse_api_efforts(text))
+
+    def test_codex_only_mode_is_not_a_wire_effort(self):
+        parsed = parse_official({"models": [{"slug": "test-model", "default_reasoning_level": "low",
+                                           "supported_reasoning_levels": [{"effort": "low"}, {"effort": "ultra"}]}]})
+        self.assertEqual(parsed["test-model"]["codex_levels"], [{"effort": "low", "description": "low"}])
+
+    def test_corrupt_cache_uses_bundled_valid_snapshot(self):
+        self.path.write_text("[]")
+        with self.assertLogs("backend.model_catalog", level="WARNING"):
+            recovered = ModelCatalog(self.path)
+        self.assertEqual(recovered.document, self.catalog.document)
+
+    def test_api_and_client_defaults_are_distinct_and_snapshots_are_exact(self):
+        sol = self.catalog.lookup("gpt-6.1-sol")
+        self.assertEqual(sol["api_default"], "medium")
+        self.assertNotIn("none", sol["api_efforts"])
+        self.assertEqual(self.catalog.lookup("gpt-6.1-sol-2026-11-01"), sol)
+        self.assertIsNone(self.catalog.lookup("gpt-6.1-sol-custom"))
+        self.catalog.validate_effort({"reasoning": {"effort": "none"}}, ["gpt-6.1-terra"])
+        self.catalog.validate_effort({"reasoning": {"effort": "none"}}, ["gpt-6-luna"])
+        with self.assertRaises(UnsupportedEffort):
+            self.catalog.validate_effort({"reasoning": {"effort": "none"}}, ["gpt-6.1-sol"])
+
+    async def test_sync_sends_no_auth_and_keeps_last_api_metadata_on_page_failure(self):
+        self.catalog.document = {"source": CATALOG_URL, "synced_at": 0, "models": {"test-model": row()}}
+        def upstream(request):
+            self.assertNotIn("authorization", request.headers)
+            if str(request.url) == CATALOG_URL:
+                return httpx.Response(200, json={"models": [{"slug": "test-model", "default_reasoning_level": "high",
+                    "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}, {"effort": "ultra"}]}]})
+            self.assertEqual(str(request.url), DOCS_ROOT + "test-model")
+            return httpx.Response(503, text="synthetic-private-error-never-record")
+        result = await self.catalog.sync(transport=httpx.MockTransport(upstream))
+        self.assertEqual(result["models"]["test-model"]["api_efforts"], ["low", "medium", "high"])
+        self.assertNotIn("synthetic-private-error", self.path.read_text())
+        self.assertEqual(ModelCatalog(self.path).document, result)
+        self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
+
+    async def test_successful_api_refresh_filters_stale_codex_options(self):
+        def upstream(request):
+            if str(request.url) == CATALOG_URL:
+                return httpx.Response(200, json={"models": [{"slug": "test-model", "default_reasoning_level": "low",
+                    "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}]}]})
+            return httpx.Response(200, text="reasoning.effort supports medium (default), high, and max.")
+        await self.catalog.sync(transport=httpx.MockTransport(upstream))
+        metadata = self.catalog.reasoning_metadata(["test-model"])
+        self.assertEqual(metadata["supported_reasoning_levels"], [{"effort": "high", "description": "high"}])
+        self.assertEqual(metadata["default_reasoning_level"], "high")
+
+    async def test_invalid_remote_catalog_does_not_replace_last_valid_cache(self):
+        self.path.write_text(json.dumps(self.catalog.document))
+        before = self.path.read_bytes()
+        with self.assertRaises(ValueError):
+            await self.catalog.sync(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"models": []})))
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(json.loads(before), self.catalog.document)
+
+
+class CatalogApiTests(AccessApiFixture):
+    def setUp(self):
+        super().setUp()
+        self.catalog = ModelCatalog(self.directory / "catalog.json")
+        self.catalog.document = {"source": CATALOG_URL, "synced_at": 1, "models": {
+            "up-a-sol": row(), "up-a-luna": row(api=("none", "low", "medium", "high")),
+        }}
+        self.stack.enter_context(patch.object(main, "_model_catalog", return_value=self.catalog))
+
+    async def test_both_wrappers_preserve_key_isolation_and_mapping_identity(self):
+        key = await self.make_key(models=["sol-a"])
+        response = await self.models(key["api_key"])
+        data = response.json()
+        self.assertEqual([item["id"] for item in data["data"]], ["alpha--sol-a"])
+        self.assertEqual([item["slug"] for item in data["models"]], ["alpha--sol-a"])
+        self.assertEqual(data["models"][0]["default_reasoning_level"], "medium")
+        self.assertEqual([v["effort"] for v in data["models"][0]["supported_reasoning_levels"]], ["low", "medium", "high"])
+        self.assertNotIn(key["api_key"], response.text)
+        self.assertNotIn("synthetic-provider-alpha-secret", response.text)
+        self.assertEqual(self.calls, [])
+
+    async def test_known_invalid_effort_is_rejected_before_upstream(self):
+        key = await self.make_key()
+        response = await self.post(key["api_key"], {"model": "alpha--sol-a", "input": "synthetic task",
+                                                   "reasoning": {"effort": "none"}})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"]["param"], "reasoning.effort")
+        self.assertEqual(response.json()["error"]["supported_values"], ["low", "medium", "high"])
+        self.assertEqual(self.calls, [])
+        self.classify.assert_not_awaited()
+
+    async def test_valid_effort_and_other_reasoning_fields_are_preserved(self):
+        key = await self.make_key()
+        reasoning = {"effort": "high", "summary": "auto"}
+        response = await self.post(key["api_key"], {"model": "alpha--sol-a", "input": "synthetic task", "reasoning": reasoning})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(json.loads(self.calls[-1].content)["reasoning"], reasoning)
+
+    async def test_auto_catalog_and_requests_use_candidate_intersection_before_classification(self):
+        key = await self.make_key(auto=True, policy="policy-alpha")
+        self.catalog.document["models"]["up-a-luna"] = row(("none", "medium", "high"))
+        response = await self.models(key["api_key"])
+        automatic = next(item for item in response.json()["models"] if item["slug"] == "自动优选")
+        self.assertEqual([v["effort"] for v in automatic["supported_reasoning_levels"]], ["medium", "high"])
+        result = await self.post(key["api_key"], {"model": "自动优选", "input": "synthetic task", "reasoning": {"effort": "none"}})
+        self.assertEqual(result.status_code, 400)
+        self.classify.assert_not_awaited()
+        self.assertEqual(self.calls, [])
+
+    async def test_unknown_model_is_not_assigned_guessed_capabilities(self):
+        key = await self.make_key(providers=["beta"], models=["sol-b"])
+        response = await self.models(key["api_key"])
+        self.assertEqual(response.json()["models"][0]["supported_reasoning_levels"], [])
+        self.assertIsNone(response.json()["models"][0]["default_reasoning_level"])
+        result = await self.post(key["api_key"], {"model": "unknown-raw-model", "input": "synthetic task", "reasoning": {"effort": "none"}})
+        self.assertEqual(result.status_code, 200)

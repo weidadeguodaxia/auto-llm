@@ -1,0 +1,281 @@
+import { useEffect, useState } from "react";
+import { Check, Copy, Eye, Loader2, Pencil, Plus, Power, RotateCcw, Terminal, Trash2, X } from "lucide-react";
+import { api, ApiError, modelLabel, type AccessSnapshot, type Config, type Model, type Provider, type VirtualKey } from "./types";
+
+const EMPTY: AccessSnapshot = { revision: 0, providers: [], virtual_keys: [] };
+type ProviderDraft = { name: string; type: "openai"; base_url: string; api_key: string; model_whitelist: string[]; enabled: boolean; clear_api_key: boolean };
+type KeyDraft = { name: string; provider_ids: string[]; model_ids: string[]; auto_enabled: boolean; policy_id: string | null; enabled: boolean };
+const newProvider = (): ProviderDraft => ({ name: "", type: "openai", base_url: "", api_key: "", model_whitelist: [], enabled: true, clear_api_key: false });
+const newKey = (): KeyDraft => ({ name: "", provider_ids: [], model_ids: [], auto_enabled: false, policy_id: null, enabled: true });
+function toggle(values: string[], value: string) { return values.includes(value) ? values.filter((item) => item !== value) : [...values, value]; }
+function providerVisible(provider: Provider, model: Model) {
+  return provider.type === model.provider_type && !!model.upstream && provider.enabled && provider.api_key_configured;
+}
+export function providerAllows(provider: Provider, model: Model) {
+  return providerVisible(provider, model) && (provider.model_whitelist.length === 0 || provider.model_whitelist.includes(model.upstream!));
+}
+
+function KeyGuide({ item, data, config, os, setOs, close }: { item: VirtualKey; data: AccessSnapshot; config: Config; os: "macOS" | "Windows" | "Linux"; setOs: (os: "macOS" | "Windows" | "Linux") => void; close: () => void }) {
+  const [value, setValue] = useState("");
+  const [loading, setLoading] = useState(item.key_revealable);
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState("");
+  const firstModel = item.provider_ids.flatMap((id) => {
+    const provider = data.providers.find((p) => p.id === id);
+    return provider ? config.models.filter((m) => item.model_ids.includes(m.id) && m.enabled && providerAllows(provider, m)).map((m) => `${provider.id}--${m.id}`) : [];
+  })[0] ?? "";
+  const [model, setModel] = useState(item.auto_enabled ? "自动优选" : firstModel);
+  useEffect(() => {
+    if (!item.key_revealable) return;
+    let current = true;
+    void api<{ api_key: string }>(`/api/virtual-keys/${item.id}/reveal`, {}).then((result) => { if (current) setValue(result.api_key); }).catch(() => { if (current) setError("无法读取密钥，请关闭后重试。"); }).finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, [item.id, item.key_revealable]);
+  const toml = `model_provider = "auto_llm"\nmodel = ${JSON.stringify(model)}\n\n[model_providers.auto_llm]\nname = "Auto LLM"\nbase_url = ${JSON.stringify(`${window.location.origin}/v1`)}\nmodel_catalog_url = ${JSON.stringify(`${window.location.origin}/v1/models`)}\nwire_api = "responses"\nexperimental_bearer_token = ${JSON.stringify(value)}`;
+  return <div className="modal-backdrop key-guide-backdrop" onClick={close}><section className="help-dialog key-guide" role="dialog" aria-modal="true" aria-labelledby="key-guide-title" onClick={(event) => event.stopPropagation()}>
+    <div className="dialog-heading"><div><h2 id="key-guide-title">在 Codex CLI 中使用密钥</h2><p className="muted">{item.name} · {item.key_prefix}…</p></div><button className="icon-button" autoFocus aria-label="关闭使用说明" onClick={close}><X size={18} /></button></div>
+    <div className="guide-tabs" role="tablist" aria-label="操作系统">{(["macOS", "Windows", "Linux"] as const).map((platform) => <button key={platform} role="tab" aria-selected={os === platform} onClick={() => setOs(platform)}>{platform}</button>)}</div>
+    <div role="tabpanel" className="guide-content">
+      <p>将以下配置添加到 <code>{os === "Windows" ? "%USERPROFILE%\\.codex\\config.toml" : "~/.codex/config.toml"}</code> 的开头。已有配置请合并相应设置，避免重复。</p>
+      {os === "Windows" && <p className="muted">使用 WSL 时，请切换到 Linux 选项并在 WSL 内配置。</p>}
+      {!item.auto_enabled && <label className="guide-model">模型名称<input value={model} onChange={(e) => { setModel(e.target.value); setCopied(false); }} placeholder="填写已授权的上游模型名或完整映射 ID" /></label>}
+      {!item.key_revealable && <label className="guide-model">旧密钥无法还原，请输入原先保存的完整 Key<input type="password" autoComplete="off" value={value} onChange={(e) => { setValue(e.target.value); setCopied(false); }} /></label>}
+      {loading ? <p role="status">正在读取密钥…</p> : error ? <p className="error" role="alert">{error}</p> : <><div className="guide-code-heading"><span>config.toml</span><button disabled={!value || !model.trim()} onClick={async () => { try { await navigator.clipboard.writeText(toml); setCopied(true); } catch { setCopyError("复制失败，请手动选择配置内容复制。"); } }}><Copy size={14} />{copied ? "已复制" : "复制配置"}</button></div><pre><code>{toml}</code></pre></>}
+      {copyError && <p className="error" role="alert">{copyError}</p>}
+      {!model.trim() && <p className="muted">请填写已授权的模型名称后复制配置。</p>}
+      {!item.enabled && <p className="error">此密钥已停用，启用后才能调用。</p>}
+      <p>配置包含明文 Key，请妥善保管配置文件。保存后运行 <code>codex</code>。</p>
+      <a href="https://developers.openai.com/codex/config-reference/" target="_blank" rel="noreferrer">Codex 官方配置参考</a>
+    </div>
+  </section></div>;
+}
+
+export default function AccessManagement({ view, config, onSnapshot }: { view: "providers" | "keys"; config: Config; onSnapshot: (snapshot: AccessSnapshot) => void }) {
+  const [snapshot, setSnapshot] = useState<AccessSnapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+  const [conflict, setConflict] = useState(false);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [providerDraft, setProviderDraft] = useState<ProviderDraft>(newProvider);
+  const [keyDraft, setKeyDraft] = useState<KeyDraft>(newKey);
+  const [catalog, setCatalog] = useState<string[]>([]);
+  const [catalogBusy, setCatalogBusy] = useState(false);
+  const [catalogError, setCatalogError] = useState("");
+  const [manualModel, setManualModel] = useState("");
+  const [secret, setSecret] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [guide, setGuide] = useState<VirtualKey | null>(null);
+  const [guideOs, setGuideOs] = useState<"macOS" | "Windows" | "Linux">("Linux");
+  useEffect(() => {
+    if (!guide) return;
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") { setGuide(null); } };
+    document.addEventListener("keydown", close);
+    return () => document.removeEventListener("keydown", close);
+  }, [guide]);
+  function openGuide(item: VirtualKey) {
+    const platform = navigator.userAgent.toLowerCase();
+    setGuideOs(platform.includes("windows") ? "Windows" : platform.includes("mac") ? "macOS" : "Linux");
+    setGuide(item);
+  }
+  async function toggleKey(item: VirtualKey) {
+    if (!snapshot) return;
+    setBusy(true); setError(""); setMessage("");
+    try {
+      await api(`/api/virtual-keys/${item.id}`, { name: item.name, provider_ids: item.provider_ids, model_ids: item.model_ids, auto_enabled: item.auto_enabled, policy_id: item.policy_id, enabled: !item.enabled, expected_revision: snapshot.revision }, "PUT");
+      if (selected === item.id) setSelected(null);
+      await reload(); setMessage(item.enabled ? "Key 已停用。" : "Key 已启用。");
+    } catch (err) { fail(err); } finally { setBusy(false); }
+  }
+  async function removeKey(item: VirtualKey) {
+    if (!snapshot || !window.confirm(`确定删除“${item.name}”？使用该 Key 的后续请求将被拒绝。`)) return;
+    setBusy(true); setError(""); setSecret("");
+    try { await api(`/api/virtual-keys/${item.id}`, { expected_revision: snapshot.revision }, "DELETE"); if (selected === item.id) setSelected(null); await reload(); setMessage("已删除。"); }
+    catch (err) { fail(err); } finally { setBusy(false); }
+  }
+  async function copyKey(item: VirtualKey) {
+    setError(""); setMessage(""); setBusy(true);
+    try {
+      const result = await api<{ api_key: string }>(`/api/virtual-keys/${item.id}/reveal`, {});
+      await navigator.clipboard.writeText(result.api_key);
+      setMessage(`已复制“${item.name}”的 API Key。`);
+    } catch { setError("无法复制 Key，请在编辑界面查看后手动复制。"); } finally { setBusy(false); }
+  }
+  async function reload() {
+    const next = await api<AccessSnapshot>("/api/access");
+    setSnapshot(next); onSnapshot(next); setConflict(false);
+  }
+  useEffect(() => {
+    let current = true;
+    void api<AccessSnapshot>("/api/access").then((next) => {
+      if (current) { setSnapshot(next); onSnapshot(next); }
+    }).catch((err: Error) => { if (current) setError(err.message); }).finally(() => { if (current) setLoading(false); });
+    return () => { current = false; };
+  }, []);
+  const data = snapshot ?? EMPTY;
+  const providersView = view === "providers";
+  const provider = data.providers.find((item) => item.id === selected);
+  const virtualKey = data.virtual_keys.find((item) => item.id === selected);
+  const rows = providersView ? data.providers : data.virtual_keys;
+  function startProvider(item?: Provider) {
+    setSelected(item?.id ?? "new"); setSecret(""); setError(""); setMessage(""); setCatalogError(""); setCatalog([]); setManualModel("");
+    setProviderDraft(item ? { name: item.name, type: item.type, base_url: item.base_url, api_key: "", model_whitelist: [...item.model_whitelist], enabled: item.enabled, clear_api_key: false } : newProvider());
+  }
+  function startKey(item?: VirtualKey) {
+    setSelected(item?.id ?? "new"); setSecret(""); setCopied(false); setError(""); setMessage("");
+    setKeyDraft(item ? { name: item.name, provider_ids: [...item.provider_ids], model_ids: [...item.model_ids], auto_enabled: item.auto_enabled, policy_id: item.policy_id, enabled: item.enabled } : newKey());
+  }
+  const selectedPolicy = config.policies.find((item) => item.id === keyDraft.policy_id);
+  const selectedModels = keyDraft.auto_enabled ? config.models.filter((item) => selectedPolicy?.allowed_models.includes(item.id)) : config.models.filter((item) => keyDraft.model_ids.includes(item.id));
+  const availableModels = config.models.filter((item) => item.id !== "auto" && item.enabled && data.providers.some((p) => keyDraft.provider_ids.includes(p.id) && (keyDraft.auto_enabled ? providerAllows(p, item) : providerVisible(p, item))));
+  const previewModels = keyDraft.provider_ids.flatMap((id) => {
+    const provider = data.providers.find((item) => item.id === id);
+    return provider ? selectedModels.filter((item) => item.enabled && (keyDraft.auto_enabled ? providerAllows(provider, item) : providerVisible(provider, item))).map((item) => ({
+      id: `${provider.id}--${item.id}`, name: keyDraft.provider_ids.length > 1 ? `${provider.name} / ${modelLabel(item)}` : modelLabel(item),
+    })) : [];
+  });
+  const invalidCandidates = keyDraft.auto_enabled ? selectedModels.filter((item) => !availableModels.some((allowed) => allowed.id === item.id)) : [];
+  const policyIncomplete = !!selectedPolicy && selectedModels.length !== selectedPolicy.allowed_models.length;
+  function fail(err: unknown) {
+    if (err instanceof ApiError && [409, 412, 428].includes(err.status)) setConflict(true);
+    setError((err as Error).message);
+  }
+  async function saveProvider() {
+    if (!snapshot) return;
+    if (!providerDraft.name.trim() || !providerDraft.base_url.trim()) { setError("请填写服务商名称和 BASE_URL。"); return; }
+    if (provider && providerDraft.base_url !== provider.base_url && !providerDraft.api_key && !providerDraft.clear_api_key) { setError("更换 BASE_URL 时，请重新提供 API Key 或勾选清空原 Key。"); return; }
+    setBusy(true); setError(""); setMessage("");
+    try {
+      await api(selected === "new" ? "/api/providers" : `/api/providers/${selected}`, { ...providerDraft, expected_revision: snapshot.revision }, selected === "new" ? "POST" : "PUT");
+      setProviderDraft((draft) => ({ ...draft, api_key: "", clear_api_key: false }));
+      setSelected(null); await reload(); setMessage("服务商已保存，未自动发起连接测试。");
+    } catch (err) { fail(err); } finally { setBusy(false); }
+  }
+  async function loadCatalog() {
+    if (!provider || !snapshot) return;
+    setCatalogBusy(true); setCatalogError("");
+    try {
+      const response = await api<{ data: { id: string }[] }>(`/api/providers/${provider.id}/models`, {});
+      setCatalog([...new Set(response.data.map((item) => item.id))].sort());
+      if (!response.data.length) setCatalogError("该服务商返回了空模型目录，可手动添加模型名称。");
+    } catch (err) { setCatalogError((err as Error).message); } finally { setCatalogBusy(false); }
+  }
+  async function saveKey() {
+    if (!snapshot) return;
+    if (!keyDraft.name.trim() || !keyDraft.provider_ids.length) { setError("请填写名称并至少选择一个服务商。"); return; }
+    if (keyDraft.auto_enabled && (!selectedPolicy || invalidCandidates.length || policyIncomplete)) { setError("策略候选必须全部属于已选服务商，且模型和服务商均可用。请调整服务商或路由策略。"); return; }
+    setBusy(true); setError(""); setMessage(""); setSecret("");
+    try {
+      const result = await api<{ api_key?: string }>(selected === "new" ? "/api/virtual-keys" : `/api/virtual-keys/${selected}`, { ...keyDraft, model_ids: keyDraft.auto_enabled ? [] : keyDraft.model_ids, policy_id: keyDraft.auto_enabled ? keyDraft.policy_id : null, expected_revision: snapshot.revision }, selected === "new" ? "POST" : "PUT");
+      if (result.api_key) { setSecret(result.api_key); setCopied(false); }
+      setSelected(null); await reload(); setMessage(result.api_key ? "虚拟 Key 已生成，可复制使用，也可稍后在此查看。" : "虚拟 Key 权限已更新。");
+    } catch (err) { fail(err); } finally { setBusy(false); }
+  }
+  async function revealKey() {
+    if (!virtualKey?.key_revealable) return;
+    setBusy(true); setError(""); setMessage(""); setSecret(""); setCopied(false);
+    try {
+      const result = await api<{ api_key: string }>(`/api/virtual-keys/${virtualKey.id}/reveal`, {});
+      setSecret(result.api_key);
+    } catch (err) { setError((err as Error).message); } finally { setBusy(false); }
+  }
+  async function remove() {
+    if (!snapshot || !selected || selected === "new") return;
+    const row = rows.find((item) => item.id === selected);
+    if (!window.confirm(`确定删除“${row?.name}”？${providersView ? "被引用的服务商无法删除。" : "使用该 Key 的后续请求将被拒绝。"}`)) return;
+    setBusy(true); setError(""); setSecret("");
+    try { await api(`/api/${providersView ? "providers" : "virtual-keys"}/${selected}`, { expected_revision: snapshot.revision }, "DELETE"); setSelected(null); await reload(); setMessage("已删除。"); }
+    catch (err) { fail(err); } finally { setBusy(false); }
+  }
+  async function retry() {
+    setBusy(true); setError(""); setSelected(null); setSecret("");
+    try { await reload(); } catch (err) { fail(err); } finally { setBusy(false); }
+  }
+  const catalogOptions = [...new Set([...catalog, ...providerDraft.model_whitelist])].sort();
+  return <div className="access-management">
+    <div className="page-title"><div><h1>{providersView ? "上游服务商" : "虚拟 API Key"}</h1><p>{providersView ? "保存业务上游连接，并限制该服务商可使用的模型。" : "为客户端生成调用凭据，配置服务商、模型列表和路由策略。"}</p></div><button className="primary-button" disabled={loading || busy || !snapshot} onClick={() => providersView ? startProvider() : startKey()}><Plus size={14} />{providersView ? "添加服务商" : "生成 API Key"}</button></div>
+    {error && <div className="access-feedback error" role="alert">{error}<button disabled={busy} onClick={() => void retry()}><RotateCcw size={14} />{conflict ? "重新读取（丢弃表单修改）" : "重新读取"}</button></div>}
+    {message && <p className="saved access-feedback" role="status"><Check size={14} />{message}</p>}
+    {secret && <section className="panel settings-panel secret-result" aria-label="完整虚拟 API Key"><div className="section-heading"><h2>虚拟 API Key</h2><button className="icon-button" disabled={busy} aria-label="隐藏并清除完整 Key" onClick={() => { setSecret(""); setCopied(false); }}><X size={16} /></button></div><p className="muted">仅管理员可查看，请妥善保管。</p><div className="copy-value"><input aria-label="完整 API Key" value={secret} readOnly autoComplete="off" spellCheck={false} /><button onClick={async () => { try { await navigator.clipboard.writeText(secret); setCopied(true); } catch { setError("无法自动复制，请选择完整 Key 后手动复制。"); } }}><Copy size={14} />{copied ? "已复制" : "复制"}</button></div></section>}
+    {guide && <KeyGuide item={guide} data={data} config={config} os={guideOs} setOs={setGuideOs} close={() => setGuide(null)} />}
+    {loading ? <section className="panel load-state" role="status"><Loader2 className="spin" size={18} />正在读取{providersView ? "服务商" : "虚拟 Key"}…</section> : snapshot && <div className={`access-workspace ${selected ? "has-editor" : ""}`}>
+      <section className="panel settings-panel access-list" aria-label={providersView ? "服务商列表" : "虚拟 Key 列表"}>
+        <div className="section-heading"><h2>{providersView ? "服务商列表" : "客户端凭据"}</h2><span>{rows.length} {providersView ? "个服务商" : "个 Key"}</span></div>
+        {providersView && <div className="provider-type-tabs" role="tablist" aria-label="服务商类型"><button role="tab" aria-selected="true" aria-controls="provider-list-openai" id="provider-type-openai">OpenAI</button></div>}
+        {providersView ? <div id="provider-list-openai" role="tabpanel" aria-labelledby="provider-type-openai">
+          {!data.providers.length ? <div className="empty-row"><p>尚未添加服务商。</p><p>添加服务商后，即可使用同类型全局映射并授权给客户端。</p></div> : data.providers.map((item) => <button key={item.id} className={`access-list-row ${selected === item.id ? "selected" : ""}`} disabled={busy} onClick={() => startProvider(item)}><span className="row-identity"><b>{item.name}</b><small>{item.base_url}</small></span><span className={item.enabled ? "status" : "status off"}>{item.enabled ? "已启用" : "已停用"}</span></button>)}
+        </div> : <div className="key-table-scroll"><table className="key-table"><thead><tr><th>虚拟凭证名称</th><th>API Key</th><th>状态</th><th>操作</th></tr></thead><tbody>
+          {!data.virtual_keys.length ? <tr><td colSpan={4} className="key-table-empty">尚未生成虚拟 API Key。先配置服务商和模型映射，再生成客户端使用的 Key。</td></tr> : data.virtual_keys.map((item) => <tr key={item.id} className={selected === item.id ? "selected" : ""}>
+            <td>{item.name}</td><td><div className="key-mask"><code>{item.key_prefix}****{item.key_suffix ?? ""}</code><button className="icon-button" aria-label={`复制${item.name}的 API Key`} title={item.key_revealable ? "复制 API Key" : "旧密钥无法还原"} disabled={busy || !item.key_revealable} onClick={() => void copyKey(item)}><Copy size={15} /></button></div>{!item.key_revealable && <small className="muted">旧密钥无法还原</small>}</td>
+            <td><span className={item.enabled ? "status" : "status off"}>{item.enabled ? "已启用" : "已停用"}</span></td>
+            <td><div className="key-table-actions"><button disabled={busy} onClick={() => openGuide(item)}><Terminal size={15} />使用密钥</button><button disabled={busy} onClick={() => void toggleKey(item)}><Power size={15} />{item.enabled ? "停用" : "启用"}</button><button disabled={busy} onClick={() => startKey(item)}><Pencil size={15} />编辑</button><button disabled={busy} onClick={() => void removeKey(item)}><Trash2 size={15} />删除</button></div></td>
+          </tr>)}
+        </tbody></table></div>}
+      </section>
+      {selected && <fieldset disabled={busy} className="panel settings-panel access-editor" aria-label={providersView ? "服务商配置" : "虚拟 Key 配置"}>
+        <div className="section-heading"><h2>{selected === "new" ? (providersView ? "添加服务商" : "生成 API Key") : (providersView ? "编辑服务商" : "编辑 Key 权限")}</h2><button className="icon-button" aria-label="关闭编辑" onClick={() => { setSelected(null); setSecret(""); setCopied(false); setProviderDraft(newProvider()); }}><X size={16} /></button></div>
+        {providersView ? <>
+          <div className="access-fields"><label>服务商名称<input aria-label="服务商名称" value={providerDraft.name} maxLength={80} onChange={(e) => setProviderDraft({ ...providerDraft, name: e.target.value })} /></label><label>服务商类型<select aria-label="服务商类型" value="openai"><option value="openai">OpenAI</option></select></label><label>BASE_URL<input aria-label="服务商 BASE_URL" type="url" placeholder="https://api.openai.com/v1" value={providerDraft.base_url} onChange={(e) => setProviderDraft({ ...providerDraft, base_url: e.target.value })} /></label><label>API_KEY<input aria-label="服务商 API_KEY" type="password" autoComplete="new-password" placeholder={provider?.api_key_configured ? "已配置，留空保留" : "输入上游 API Key"} value={providerDraft.api_key} onChange={(e) => setProviderDraft({ ...providerDraft, api_key: e.target.value, clear_api_key: false })} /><small>仅服务端保存，不回显原 Key。</small></label></div>
+          {provider?.api_key_configured && <label className="checkbox-label"><input type="checkbox" checked={providerDraft.clear_api_key} onChange={(e) => setProviderDraft({ ...providerDraft, clear_api_key: e.target.checked, api_key: "" })} />清空已保存的 API Key</label>}
+          <div className="section-heading access-subheading"><h3>模型白名单</h3><button type="button" disabled={catalogBusy || !provider || providerDraft.base_url !== provider.base_url || !!providerDraft.api_key || providerDraft.clear_api_key} onClick={() => void loadCatalog()}>{catalogBusy ? "获取中…" : "获取模型列表"}</button></div>
+          <p className="muted">不选表示该服务商不额外限制模型。获取目录使用已保存连接，请先保存地址与 Key。</p>
+          {catalogError && <p className="error" role="alert">{catalogError}</p>}
+          <div className="access-checkbox-list">{catalogOptions.map((id) => <label key={id}><input type="checkbox" checked={providerDraft.model_whitelist.includes(id)} onChange={() => setProviderDraft({ ...providerDraft, model_whitelist: toggle(providerDraft.model_whitelist, id) })} />{id}</label>)}</div>
+          <div className="manual-model"><label>手动添加模型名称<input aria-label="白名单模型名称" value={manualModel} onChange={(e) => setManualModel(e.target.value)} placeholder="目录未提供时填写精确模型名" /></label><button disabled={!manualModel.trim()} onClick={() => { const id = manualModel.trim(); setProviderDraft({ ...providerDraft, model_whitelist: [...new Set([...providerDraft.model_whitelist, id])] }); setManualModel(""); }}>添加</button></div>
+          <label className="checkbox-label access-enabled"><input type="checkbox" checked={providerDraft.enabled} onChange={(e) => setProviderDraft({ ...providerDraft, enabled: e.target.checked })} />启用此服务商</label>
+        </> : <>
+          {virtualKey && (virtualKey.key_revealable ? <button type="button" disabled={busy} onClick={() => secret ? setSecret("") : void revealKey()}><Eye size={14} />{secret ? "隐藏 API Key" : "查看 API Key"}</button> : <p className="muted">此旧 Key 仅保存摘要，无法查看完整值。原 Key 仍可使用；如需可查看的 Key，请另行生成。</p>)}
+          <div className="access-fields"><label>Key 名称<input aria-label="Key 名称" value={keyDraft.name} maxLength={80} onChange={(e) => setKeyDraft({ ...keyDraft, name: e.target.value })} placeholder="例如：个人 Codex" /></label></div>
+          <fieldset className="access-choice"><legend>允许的服务商</legend><div className="access-checkbox-list">{data.providers.map((item) => <label key={item.id}><input type="checkbox" checked={keyDraft.provider_ids.includes(item.id)} disabled={(!item.enabled || !item.api_key_configured) && !keyDraft.provider_ids.includes(item.id)} onChange={() => setKeyDraft({ ...keyDraft, provider_ids: toggle(keyDraft.provider_ids, item.id) })} />{item.name}{!item.enabled ? "（已停用）" : !item.api_key_configured ? "（未配置 Key）" : ""}</label>)}</div>{!data.providers.length && <p className="muted">请先在“上游服务商”中添加连接。</p>}</fieldset>
+          <label className="checkbox-label access-enabled"><input type="checkbox" checked={keyDraft.auto_enabled} onChange={(e) => setKeyDraft({ ...keyDraft, auto_enabled: e.target.checked, policy_id: e.target.checked ? keyDraft.policy_id ?? config.default_policy : null })} />使用自动优选大模型</label>
+          {keyDraft.auto_enabled && <div className="access-fields"><label>路由策略名称<select aria-label="路由策略名称" value={keyDraft.policy_id ?? ""} onChange={(e) => setKeyDraft({ ...keyDraft, policy_id: e.target.value })}><option value="">选择路由策略</option>{config.policies.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><small>自动优选跟随策略候选；直接请求以已选服务商白名单为准。</small></label></div>}
+          <fieldset className="access-choice"><legend>{keyDraft.auto_enabled ? "策略候选模型（跟随策略）" : "显示在模型列表中的模型"}</legend>{!keyDraft.auto_enabled && <p className="muted">此选择只控制 /v1/models 的展示。客户端直接请求的模型由已选服务商和其模型白名单决定；未配置白名单时允许任意上游模型名。</p>}<div className="access-checkbox-list">{(keyDraft.auto_enabled ? selectedModels : availableModels).map((item) => <label key={item.id}><input type="checkbox" checked={keyDraft.auto_enabled || keyDraft.model_ids.includes(item.id)} disabled={keyDraft.auto_enabled} onChange={() => setKeyDraft({ ...keyDraft, model_ids: toggle(keyDraft.model_ids, item.id) })} />{modelLabel(item, data.providers)}{invalidCandidates.some((invalid) => invalid.id === item.id) ? "（超出当前服务商范围）" : ""}</label>)}</div>{!(keyDraft.auto_enabled ? selectedModels : availableModels).length && <p className="muted">{keyDraft.auto_enabled ? "请选择包含可用模型的路由策略。" : "当前没有可显示的模型映射；客户端仍可按上游白名单直接提交模型名。"}</p>}</fieldset>
+          {(invalidCandidates.length > 0 || policyIncomplete) && <p className="error" role="alert">策略候选未全部包含在已选服务商的可用模型中，无法保存。</p>}
+          <div className="model-list-preview"><h3>客户端模型列表预览</h3><ul>{keyDraft.auto_enabled && selectedPolicy && !invalidCandidates.length && !policyIncomplete && <li>自动优选</li>}{previewModels.map((item) => <li key={item.id}>{item.name}</li>)}</ul>{!previewModels.length && <p className="muted">目录目前为空；直接请求仍可使用已选服务商白名单允许的上游模型名。</p>}</div>
+          <label className="checkbox-label access-enabled"><input type="checkbox" checked={keyDraft.enabled} onChange={(e) => setKeyDraft({ ...keyDraft, enabled: e.target.checked })} />启用此 Key</label>
+        </>}
+        <div className="access-form-actions">{selected !== "new" && <button className="danger-button" onClick={() => void remove()}><Trash2 size={14} />删除{providersView ? "服务商" : "Key"}</button>}<button className="primary-button" disabled={busy || conflict} onClick={() => void (providersView ? saveProvider() : saveKey())}>{busy ? "保存中…" : selected === "new" && !providersView ? "生成 API Key" : "保存"}<Check size={14} /></button></div>
+      </fieldset>}
+    </div>}
+  </div>;
+}
+
+export function ModelMappingEditor({ config, access, accessError, onChange }: { config: Config; access: AccessSnapshot | null; accessError?: string; onChange: (config: Config) => void }) {
+  const models = config.models.filter((item) => item.id !== "auto" && item.provider_type === "openai");
+  const options = [...new Set([
+    ...(access?.providers.filter((item) => item.type === "openai").flatMap((item) => item.model_whitelist) ?? []),
+    ...models.flatMap((item) => item.upstream ? [item.upstream] : []),
+  ])].sort();
+  function update(id: string, changes: Partial<Model>) {
+    onChange({ ...config, models: config.models.map((item) => item.id === id ? { ...item, ...changes } : item) });
+  }
+  function add() {
+    const id = `m-${Array.from(crypto.getRandomValues(new Uint8Array(6)), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+    onChange({ ...config, models: [...config.models, { id, name: "", provider_type: "openai", upstream: "", enabled: true, description: "" }] });
+  }
+  function references(id: string) {
+    return [...config.policies.filter((item) => item.allowed_models.includes(id)).map((item) => `策略「${item.name}」`), ...(access?.virtual_keys.filter((item) => !item.auto_enabled && item.model_ids.includes(id)).map((item) => `Key「${item.name}」`) ?? [])];
+  }
+  return <section className="panel settings-panel model-mapping-panel">
+    <div className="section-heading"><h2>客户端模型 → 上游模型</h2><button onClick={add}><Plus size={14} />添加映射</button></div>
+    <div className="provider-type-tabs" role="tablist" aria-label="模型映射厂商类型"><button role="tab" aria-selected="true" id="mapping-type-openai" aria-controls="mapping-openai">OpenAI</button></div>
+    <p className="muted">OpenAI 下的映射对所有 OpenAI 类型服务商生效，无需选择服务商。实际调用仍受虚拟 Key 授权与服务商白名单限制。</p>
+    {accessError && <p className="error" role="alert">{accessError}</p>}
+    <datalist id="mapping-upstream-models">{options.map((model) => <option key={model} value={model} />)}</datalist>
+    <div role="tabpanel" id="mapping-openai" aria-labelledby="mapping-type-openai">{models.length ? <div className="mapping-table-scroll" role="region" aria-label="模型映射表格" tabIndex={0}><table className="mapping-table">
+      <thead><tr><th scope="col">客户端模型名</th><th scope="col">上游模型名</th><th scope="col">说明</th><th scope="col">引用</th><th scope="col">启用</th><th scope="col">操作</th></tr></thead>
+      <tbody>{models.map((item) => {
+      const refs = references(item.id);
+      return <tr key={item.id}>
+        <td><input aria-label={`${item.id} 客户端模型名`} value={item.name ?? item.id} maxLength={120} placeholder="auto-sol" onChange={(e) => update(item.id, { name: e.target.value })} /></td>
+        <td><input aria-label={`${item.id} 上游模型名`} value={item.upstream ?? ""} list="mapping-upstream-models" maxLength={120} placeholder="gpt-6.1-sol" onChange={(e) => update(item.id, { upstream: e.target.value })} /></td>
+        <td><input aria-label={`${item.id} 说明`} value={item.description} maxLength={200} onChange={(e) => update(item.id, { description: e.target.value })} /></td>
+        <td><span className="mapping-reference" title={refs.length ? `被${refs.join("、")}引用；删除或停用前需先解除引用。` : undefined}>{refs.length ? refs.join("、") : "—"}</span></td>
+        <td className="mapping-enabled"><input aria-label={`${item.id} 启用映射`} type="checkbox" checked={item.enabled} onChange={(e) => update(item.id, { enabled: e.target.checked })} /></td>
+        <td><button className="danger-button mapping-delete" aria-label={`删除 ${item.name || item.id} 映射`} disabled={refs.length > 0} title={refs.length ? `被${refs.join("、")}引用；删除或停用前需先解除引用。` : "删除此映射"} onClick={() => onChange({ ...config, models: config.models.filter((model) => model.id !== item.id) })}><Trash2 size={14} />删除</button></td>
+      </tr>;
+    })}</tbody></table></div> : <p className="empty-row">暂无模型映射，点击“添加映射”创建。</p>}</div>
+  </section>;
+}

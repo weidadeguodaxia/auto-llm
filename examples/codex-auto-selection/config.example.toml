@@ -1,0 +1,9 @@
+model_provider = "auto_llm"
+model = "自动优选"
+
+[model_providers.auto_llm]
+name = "Auto LLM"
+base_url = "https://auto-llm.ddww.tech/v1"
+model_catalog_url = "https://auto-llm.ddww.tech/v1/models"
+wire_api = "responses"
+experimental_bearer_token = "替换为已启用自动优选的虚拟 API Key"

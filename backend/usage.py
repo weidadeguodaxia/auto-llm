@@ -1,0 +1,286 @@
+"""Durable, administrator-only business metadata. Never persist bodies or credentials."""
+from __future__ import annotations
+
+import asyncio
+from contextlib import closing
+from datetime import datetime, timezone
+import logging
+import os
+from pathlib import Path
+import re
+import sqlite3
+import time
+import uuid
+
+import anyio
+
+from backend.sqlite_writer import SQLiteWriter, initialize_database, open_database
+from backend import usage_rollup
+
+logger = logging.getLogger(__name__)
+
+
+def clean(value, limit=512):
+    if not isinstance(value, str):
+        return None
+    value = re.sub(r"(?i)(bearer\s+\S+|sk-[\w-]+|(?:api[_-]?key|token|password|secret)\s*[=:]\s*\S+)", "[已隐藏]", value)
+    return "".join(c for c in value if ord(c) >= 32 and ord(c) != 127)[:limit]
+
+
+def count(value):
+    return value if type(value) is int and 0 <= value <= 10**12 else None
+
+
+COLUMNS = {
+    "id": "TEXT PRIMARY KEY", "created_at": "REAL NOT NULL", "key_id": "TEXT NOT NULL",
+    "key_name": "TEXT NOT NULL", "requested_model": "TEXT", "upstream_model": "TEXT",
+    "provider_name": "TEXT", "source_ip": "TEXT", "user_agent": "TEXT", "endpoint": "TEXT",
+    "request_type": "TEXT", "status": "INTEGER", "outcome": "TEXT", "input_tokens": "INTEGER",
+    "output_tokens": "INTEGER", "reasoning_tokens": "INTEGER", "cached_tokens": "INTEGER",
+    "cache_write_tokens": "INTEGER", "ttft_ms": "REAL", "duration_ms": "REAL", "tokens_per_second": "REAL",
+    "error_summary": "TEXT", "cost_usd": "REAL", "price_version": "TEXT", "cost_note": "TEXT",
+}
+
+
+class UsageStore:
+    def __init__(self, path: Path | str, *, retention_days=0):
+        if type(retention_days) is not int or retention_days < 0:
+            raise ValueError("Usage retention days must be nonnegative")
+        self.path = Path(path)
+        self.retention_days = retention_days
+        def initialize(db):
+            db.execute("CREATE TABLE IF NOT EXISTS requests (" + ",".join(f"{k} {v}" for k, v in COLUMNS.items()) + ")")
+            db.execute("CREATE INDEX IF NOT EXISTS usage_time ON requests(created_at DESC)")
+            db.execute("CREATE INDEX IF NOT EXISTS usage_key_time ON requests(key_id, created_at DESC)")
+            db.execute("CREATE TABLE IF NOT EXISTS prices (singleton INTEGER PRIMARY KEY CHECK(singleton=1), document TEXT NOT NULL)")
+            usage_rollup.initialize(db)
+        initialize_database(self.path, initialize)
+        self.writer = SQLiteWriter(self.path)
+
+    def connect(self):
+        return open_database(self.path, readonly=True)
+
+    def record(self, row):
+        values = [row.get(name) for name in COLUMNS]
+        def insert(db):
+            cursor = db.execute("INSERT INTO requests (" + ",".join(COLUMNS) + ") VALUES (" + ",".join("?" for _ in COLUMNS) + ") ON CONFLICT(id) DO NOTHING", values)
+            if cursor.rowcount:
+                usage_rollup.record(db, row['id'])
+        return self.writer.run(insert)
+
+    def prices(self):
+        import json
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT document FROM prices WHERE singleton=1").fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_prices(self, document):
+        import json
+        value = json.dumps(document, ensure_ascii=False, allow_nan=False)
+        return self.writer.run(lambda db: db.execute(
+            "INSERT INTO prices VALUES (1,?) ON CONFLICT(singleton) DO UPDATE SET document=excluded.document", (value,)).rowcount)
+
+    def _clear_batch(self, before, limit):
+        def remove(db):
+            rows = db.execute('SELECT id,created_at FROM requests WHERE created_at <= ? ORDER BY created_at LIMIT ?', (before,limit)).fetchall()
+            if not rows:
+                return 0
+            hours = {int(row['created_at']//3600) for row in rows}
+            db.executemany('DELETE FROM requests WHERE id=?', [(row['id'],) for row in rows])
+            usage_rollup.rebuild(db, hours)
+            return len(rows)
+        return self.writer.run(remove)
+
+    def clear(self, before):
+        removed = 0
+        while count := self._clear_batch(before, 1000):
+            removed += count
+        return removed
+
+    def prune(self):
+        if not self.retention_days:
+            return 0
+        return self._clear_batch(time.time()-self.retention_days*86400, 1000)
+
+    async def aprune(self):
+        if not self.retention_days:
+            return 0
+        cutoff = time.time()-self.retention_days*86400
+        removed = 0
+        while True:
+            count = await anyio.to_thread.run_sync(lambda: self._clear_batch(cutoff, 1000))
+            removed += count
+            if count < 1000:
+                return removed
+            await asyncio.sleep(0.01)
+
+    def close(self):
+        self.writer.close()
+
+    def query(self, *, start, end, status="all", search="", model="", key_id="", endpoint="", request_type="", page=1, page_size=50):
+        where, args = ["created_at >= ?", "created_at <= ?"], [start, end]
+        # Statistics use exactly the same predicates as the visible rows.
+        if status == "success":
+            where.append("status >= 200 AND status < 300 AND outcome = 'completed'")
+        elif status == "errors":
+            where.append("(status < 200 OR status >= 300 OR outcome != 'completed')")
+        elif status in {"4xx", "5xx"}:
+            where.append("status >= ? AND status < ?")
+            args += [int(status[0]) * 100, (int(status[0]) + 1) * 100]
+        elif status.isdigit():
+            where.append("status = ?")
+            args.append(int(status))
+        for column, value in (("requested_model", model), ("key_id", key_id), ("endpoint", endpoint), ("request_type", request_type)):
+            if value:
+                where.append(f"{column} = ?")
+                args.append(value)
+        if search:
+            where.append("(" + " OR ".join(f"instr(lower(coalesce({col},'')),lower(?)) > 0" for col in (
+                "requested_model", "upstream_model", "key_name", "provider_name", "source_ip", "user_agent", "endpoint", "error_summary")) + ")")
+            args.extend([search] * 8)
+        predicate = " AND ".join(where)
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            filters = ''.join(' AND '+condition for condition in where[2:])
+            stats = usage_rollup.stats(db, start, end, filters, args[2:], search=bool(search))
+            rows = [dict(row) for row in db.execute(f"SELECT * FROM requests WHERE {predicate} ORDER BY created_at DESC,id DESC LIMIT ? OFFSET ?",
+                                                  [*args, page_size, (page-1)*page_size])]
+            options = usage_rollup.options(db, start, end)
+        for row in rows:
+            row["created_at"] = datetime.fromtimestamp(row["created_at"], timezone.utc).isoformat()
+        return {"records": rows, "stats": stats, "options": options, "page": page, "page_size": page_size,
+                "storage": "sqlite", "storage_health": self.writer.status(), "retention_days": self.retention_days,
+                "aggregation": "hourly" if not search else "details", "updated_at": datetime.now(timezone.utc).isoformat()}
+
+
+class UsageCapture:
+    def __init__(self, scope, key):
+        self.started = time.perf_counter()
+        headers = dict(scope.get("headers", []))
+        self.fields = dict.fromkeys(COLUMNS)
+        self.fields.update(id=uuid.uuid4().hex, created_at=time.time(), key_id=key["id"], key_name=clean(key["name"], 120),
+                           source_ip=clean((scope.get("client") or (None,))[0], 80),
+                           user_agent=clean(headers.get(b"user-agent", b"").decode("latin-1"), 1024),
+                           endpoint=clean(scope.get("path"), 256), request_type="sync", status=500, outcome="failed")
+        self.price_snapshot = None
+        self.cost_supported = True
+        self.terminal = False
+
+    def request(self, payload):
+        self.fields.update(requested_model=clean(payload.model), request_type="stream" if payload.stream else "sync")
+        extra = payload.model_extra or {}
+        self.cost_supported = extra.get("service_tier", "auto") in ("auto", "default", "standard")
+        tools = extra.get("tools", [])
+        if not isinstance(tools, list) or any(isinstance(tool, dict) and tool.get("type") in ("image_generation", "web_search", "web_search_preview", "file_search", "code_interpreter") for tool in tools):
+            self.cost_supported = False
+        if isinstance(payload.input, list):
+            for item in payload.input:
+                content = item.get("content", [])
+                if isinstance(content, list) and any(isinstance(part, dict) and part.get("type") in (
+                    "input_image", "image_url", "input_audio", "audio", "input_file", "input_video",
+                ) for part in content):
+                    self.cost_supported = False
+
+    def event(self, body):
+        if not isinstance(body, dict):
+            return
+        kind = body.get("type", "")
+        if not isinstance(kind, str):
+            return
+        if self.fields["ttft_ms"] is None and kind in {
+            "response.output_text.delta", "response.reasoning_text.delta", "response.reasoning_summary_text.delta",
+            "response.function_call_arguments.delta", "response.output_audio.delta", "response.audio.delta",
+        } and body.get("delta"):
+            self.fields["ttft_ms"] = (time.perf_counter() - self.started) * 1000
+        response = body.get("response", body)
+        if not isinstance(response, dict):
+            return
+        if response.get("service_tier", "default") not in ("default", "standard", "auto"):
+            self.cost_supported = False
+        usage = response.get("usage")
+        if isinstance(usage, dict):
+            self.read_usage(usage)
+        if kind in {"response.completed", "response.failed", "response.incomplete", "error"} or response.get("object") == "response" and response.get("status") in ("completed", "failed", "incomplete", "cancelled"):
+            self.terminal = True
+            self.fields["outcome"] = {"error": "failed"}.get(kind, response.get("status", "failed"))
+        if kind == "error" or response.get("error") is not None:
+            # Free-form upstream errors can contain arbitrary dialogue and secrets.
+            # Persist the safe error already exposed by our protocol layer only.
+            self.fields["error_summary"] = "上游流返回错误（upstream_error）；敏感原文未保存"
+
+    def read_usage(self, usage):
+        inp = usage.get("input_tokens", usage.get("prompt_tokens"))
+        out = usage.get("output_tokens", usage.get("completion_tokens"))
+        details = usage.get("input_tokens_details", usage.get("prompt_tokens_details")) or {}
+        output_details = usage.get("output_tokens_details", usage.get("completion_tokens_details")) or {}
+        if not isinstance(details, dict) or not isinstance(output_details, dict):
+            return
+        self.fields.update(input_tokens=count(inp), output_tokens=count(out),
+                           cached_tokens=count(details.get("cached_tokens")),
+                           reasoning_tokens=count(output_details.get("reasoning_tokens")),
+                           cache_write_tokens=count(details.get("cache_write_tokens", usage.get("cache_creation_input_tokens"))))
+        if any(details.get(name) or output_details.get(name) for name in ("audio_tokens", "image_tokens")):
+            self.cost_supported = False
+
+    def finish(self):
+        from backend.pricing import estimate
+        elapsed = (time.perf_counter() - self.started) * 1000
+        self.fields["duration_ms"] = round(elapsed, 2)
+        out, first = self.fields["output_tokens"], self.fields["ttft_ms"]
+        if out is not None:
+            # End-to-end throughput includes routing/wait; also defined for sync.
+            self.fields["tokens_per_second"] = round(out / (elapsed / 1000), 2) if elapsed > 0 else None
+        if first is not None:
+            self.fields["ttft_ms"] = round(first, 2)
+        if self.fields["outcome"] != "completed" and not self.fields["error_summary"]:
+            self.fields["error_summary"] = f"响应未完成（{self.fields['outcome']}）"
+        estimate(self.fields, self.price_snapshot, self.cost_supported)
+        return self.fields
+
+
+class UsageMiddleware:
+    def __init__(self, app, identity, store):
+        self.app, self.identity, self.store = app, identity, store
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") != "POST" or not scope.get("path", "").startswith("/v1/"):
+            return await self.app(scope, receive, send)
+        received_at, started = time.time(), time.perf_counter()
+        key = self.identity(scope)
+        if key is None:
+            return await self.app(scope, receive, send)
+        capture = UsageCapture(scope, key)
+        capture.started = started
+        capture.fields["created_at"] = received_at
+        scope.setdefault("state", {})["usage_capture"] = capture
+        try:
+            store = self.store()
+        except Exception:
+            store = None
+            logger.warning("usage_storage_unavailable")
+        if store is not None:
+            try:
+                capture.price_snapshot = await anyio.to_thread.run_sync(store.prices)
+            except Exception:
+                # Price availability must not suppress recording the business request.
+                logger.warning("usage_prices_unavailable")
+        async def track_send(message):
+            if message["type"] == "http.response.start":
+                capture.fields["status"] = message["status"]
+                if not 200 <= message["status"] < 300 and capture.fields["error_summary"] is None:
+                    capture.fields["error_summary"] = f"HTTP {message['status']}：请求被拒绝或执行失败"
+            await send(message)
+        try:
+            await self.app(scope, receive, track_send)
+        except asyncio.CancelledError:
+            capture.fields.update(status=499, outcome="cancelled", error_summary="客户端已断开，请求已取消")
+            raise
+        finally:
+            if not capture.terminal and 200 <= capture.fields["status"] < 300:
+                capture.fields.update(status=499, outcome="cancelled", error_summary="响应未完成，连接已中断")
+            if store is not None:
+                with anyio.CancelScope(shield=True):
+                    try:
+                        await anyio.to_thread.run_sync(store.record, capture.finish())
+                    except Exception:
+                        logger.warning("usage_record_write_failed")

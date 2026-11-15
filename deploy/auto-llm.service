@@ -1,0 +1,20 @@
+[Unit]
+Description=Auto LLM managed routing console
+After=network.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/lion/auto-llm/.deploy/current
+EnvironmentFile=/opt/lion/auto-llm/.env.managed
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/lion/auto-llm/.venv/bin/python -m uvicorn backend.main:app --host 10.188.0.98 --port 8000 --no-access-log --proxy-headers --forwarded-allow-ips=10.188.0.97
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=default.target
