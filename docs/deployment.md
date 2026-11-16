@@ -154,7 +154,7 @@ HTTPS 反代须满足：
 
 - 对外 HTTPS，证书与主机名可验证，HTTP 重定向到 HTTPS。
 - 保留原始 Host，正确设置 `X-Forwarded-Proto` 与客户端地址；Uvicorn 只信任实际代理源。
-- `/v1/responses` 不缓冲 SSE、不缓存响应、不自动重试 POST；读取超时应覆盖配置的业务最长请求时间，上传大小按图片/上下文需求设置。
+- `/v1/responses` 不缓冲 SSE、不缓存响应、不自动重试 POST；代理读取空闲超时应覆盖 `AUTO_LLM_STREAM_IDLE_TIMEOUT_SECONDS`（默认 300 秒）并留有传输余量，不应对持续输出的 SSE 设置更短的总时长限制。上传大小按图片/上下文需求设置。修改应用超时不会自动调整远端代理或客户端的超时。
 - 不在访问日志中记录 Authorization、Cookie、请求体或查询参数中的密钥。
 - 系统 CA 信任库中安装所需私有 CA，不使用 `verify=False` 或关闭主机名检查绕过证书问题。
 

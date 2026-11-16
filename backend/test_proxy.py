@@ -20,6 +20,7 @@ class SettingsTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             settings = load_settings()
         self.assertEqual(settings.timeout_seconds, 120)
+        self.assertEqual(settings.stream_idle_timeout_seconds, 300)
         with self.assertRaises(ProxyError) as raised:
             BusinessProxy(settings).base_url("dev-auto")
         self.assertEqual((raised.exception.status_code, raised.exception.code), (503, "not_configured"))
@@ -59,6 +60,23 @@ class SettingsTests(unittest.TestCase):
                     BusinessProxy(load_settings()).base_url("dev-auto")
                 self.assertEqual(raised.exception.code, "invalid_configuration")
                 self.assertNotIn("secret", str(raised.exception))
+
+    def test_stream_idle_timeout_configuration_is_independent(self):
+        with patch.dict(os.environ, {"AUTO_LLM_STREAM_IDLE_TIMEOUT_SECONDS": "900"}, clear=True):
+            settings = load_settings()
+        settings.validate()
+        self.assertEqual(settings.stream_idle_timeout_seconds, 900)
+        self.assertEqual(settings.timeout_seconds, 120)
+        for value in ["nan", "inf", "-inf", "0", "-1", "secret-invalid"]:
+            with self.subTest(value=value), patch.dict(os.environ,
+                    {"AUTO_LLM_STREAM_IDLE_TIMEOUT_SECONDS": value}, clear=True):
+                with self.assertRaises(ProxyError) as caught:
+                    load_settings().validate()
+                self.assertEqual(caught.exception.code, "invalid_configuration")
+                self.assertNotIn("secret", str(caught.exception))
+        for value in [True, "300", None]:
+            with self.subTest(value=value), self.assertRaises(ProxyError):
+                ProxySettings(stream_idle_timeout_seconds=value).validate()
 
 
 class TransportTests(unittest.IsolatedAsyncioTestCase):

@@ -26,10 +26,13 @@ class Chunks(httpx.AsyncByteStream):
         self.chunks, self.gate, self.fail = chunks, gate, fail
         self.closed = False
         self.reads = 0
+        self.delay = 0
 
     async def __aiter__(self):
         for chunk in self.chunks:
             self.reads += 1
+            if self.delay:
+                await asyncio.sleep(self.delay)
             yield chunk
         if self.gate is not None:
             await self.gate.wait()
@@ -190,7 +193,8 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
     async def test_read_timeout_and_network_error_close_and_do_not_retry(self):
         for failure in [None, httpx.ReadError("synthetic-business-key private-task")]:
             with self.subTest(failure=failure):
-                proxy = self.make_proxy([event("response.output_text.delta", delta="first")], timeout_seconds=.03)
+                proxy = self.make_proxy([event("response.output_text.delta", delta="first")],
+                                        stream_idle_timeout_seconds=.03)
                 if failure is None:
                     self.stream.gate = asyncio.Event()
                 else:
@@ -202,6 +206,55 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(self.calls), 1)
                 self.assertTrue(self.stream.closed)
                 self.assertFalse(proxy._slots.locked())
+
+    async def test_active_stream_outlives_both_old_total_and_idle_windows(self):
+        proxy = self.make_proxy([event("response.output_text.delta", delta="part")] * 10 + [terminal()],
+                                timeout_seconds=.02, stream_idle_timeout_seconds=.2)
+        self.stream.delay = .03
+        stream = await self.open(proxy)
+        output = b"".join([chunk async for chunk in stream])
+        self.assertEqual(output.count(b'"delta":"part"'), 10)
+        self.assertIn(b"response.completed", output)
+        self.assertNotIn(b'"code":"timeout"', output)
+        self.assertEqual(len(self.calls), 1)
+        self.assertTrue(self.stream.closed)
+        self.assertFalse(proxy._slots.locked())
+        timeouts = self.calls[0].extensions["timeout"]
+        self.assertEqual(timeouts["read"], .2)
+        self.assertEqual(timeouts["connect"], .02)
+        self.assertEqual(timeouts["write"], .02)
+
+    async def test_heartbeats_and_partial_frames_refresh_idle_timeout(self):
+        raw = terminal()
+        # A full frame takes longer than the idle window, but its chunks do not.
+        partials = [raw[i:i + 20] for i in range(0, len(raw), 20)]
+        for chunks in [[b": ping\n\n"] * 10 + [raw], partials]:
+            with self.subTest(heartbeats=chunks[0] == b": ping\n\n"):
+                proxy = self.make_proxy(chunks, timeout_seconds=.02, stream_idle_timeout_seconds=.2)
+                self.stream.delay = .03
+                stream = await self.open(proxy)
+                output = b"".join([chunk async for chunk in stream])
+                self.assertIn(b"response.completed", output)
+                self.assertNotIn(b'"code":"timeout"', output)
+                self.assertFalse(proxy._slots.locked())
+
+    async def test_first_body_chunk_has_idle_timeout(self):
+        proxy = self.make_proxy([], stream_idle_timeout_seconds=.03)
+        self.stream.gate = asyncio.Event()
+        stream = await self.open(proxy)
+        output = b"".join([chunk async for chunk in stream])
+        self.assertIn(b'"code":"timeout"', output)
+        self.assertEqual(len(self.calls), 1)
+        self.assertTrue(self.stream.closed)
+        self.assertFalse(proxy._slots.locked())
+
+    async def test_partial_frame_stall_has_idle_timeout(self):
+        proxy = self.make_proxy([b'data: {"type":'], stream_idle_timeout_seconds=.03)
+        self.stream.gate = asyncio.Event()
+        stream = await self.open(proxy)
+        output = b"".join([chunk async for chunk in stream])
+        self.assertIn(b'"code":"timeout"', output)
+        self.assertFalse(proxy._slots.locked())
 
     async def test_cancel_and_close_before_first_read_are_idempotent(self):
         proxy = self.make_proxy([])

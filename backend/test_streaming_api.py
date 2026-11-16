@@ -61,11 +61,14 @@ class SyntheticStream(httpx.AsyncByteStream):
 class AsgiExchange:
     """Capture send calls immediately; unlike ASGITransport, never buffer the stream."""
 
-    def __init__(self, app, body, *, key="synthetic-client-key-a", spec_version="2.3", headers=()):
+    def __init__(self, app, body, *, key="synthetic-client-key-a", spec_version="2.3", headers=(),
+                 send_delay=0, block_body=False):
         self.disconnected = asyncio.Event()
         self.changed = asyncio.Queue()
         self.messages = []
         self.sent_request = False
+        self.send_delay = send_delay
+        self.block_body = block_body
         self.body = json.dumps(body).encode()
         self.scope = {
             "type": "http", "http_version": "1.1", "asgi": {"version": "3.0", "spec_version": spec_version},
@@ -85,6 +88,10 @@ class AsgiExchange:
         return {"type": "http.disconnect"}
 
     async def send(self, message):
+        if self.block_body and message["type"] == "http.response.body":
+            await asyncio.Future()
+        if self.send_delay:
+            await asyncio.sleep(self.send_delay)
         self.messages.append(dict(message))
         self.changed.put_nowait(None)
 
@@ -127,9 +134,10 @@ class StreamingApiTests(AccessApiFixture):
         self.streams = []
         self.install_proxy(self.upstream)
 
-    def install_proxy(self, handler, *, timeout=120, max_concurrent=1):
+    def install_proxy(self, handler, *, timeout=120, stream_idle_timeout=300, max_concurrent=1):
         self.proxy = BusinessProxy(ProxySettings(base_url="https://business.example.test/v1",
-            policy_upstreams={"hermes-auto": "https://hermes.example.test/v1"}, timeout_seconds=timeout),
+            policy_upstreams={"hermes-auto": "https://hermes.example.test/v1"}, timeout_seconds=timeout,
+            stream_idle_timeout_seconds=stream_idle_timeout),
             transport=httpx.MockTransport(handler), max_concurrent=max_concurrent)
         self.stack.enter_context(patch.object(main, "PROXY", self.proxy))
 
@@ -380,7 +388,7 @@ class StreamingApiTests(AccessApiFixture):
         self.assertFalse(self.streams[0].entered.is_set())
         self.assertFalse(self.proxy._slots.locked())
 
-    async def test_blocked_sender_deadline_closes_unconsumed_upstream(self):
+    async def test_blocked_sender_timeout_closes_unconsumed_upstream(self):
         async def receive():
             await asyncio.Future()
 
@@ -390,7 +398,7 @@ class StreamingApiTests(AccessApiFixture):
             "headers": [(b"authorization", f"Bearer {self.token}".encode())]}
         response = await main.create_response(main.ResponsesRequest(model="alpha--sol-a", input="example", stream=True),
                                               Request(scope, receive=receive))
-        response.upstream.deadline = asyncio.get_running_loop().time() - 0.98
+        response.upstream.send_timeout_seconds = .02
         sending = asyncio.Event()
         send_cancelled = asyncio.Event()
 
@@ -455,7 +463,7 @@ class StreamingApiTests(AccessApiFixture):
         def upstream(request):
             self.calls.append(request)
             return self.stream_response(chunks)
-        self.install_proxy(upstream, timeout=0.05)
+        self.install_proxy(upstream, stream_idle_timeout=0.05)
         exchange = self.exchange()
         await exchange.finish()
         self.assertEqual(exchange.start["status"], 200)
@@ -466,6 +474,47 @@ class StreamingApiTests(AccessApiFixture):
         self.assertTrue(self.streams[0].closed.is_set())
         self.assertFalse(self.proxy._slots.locked())
         self.assertEqual([request.method for request in self.calls], ["POST"])
+
+    async def test_active_long_stream_reaches_client_without_total_deadline(self):
+        async def chunks():
+            yield response_event("response.created")
+            for _ in range(10):
+                await asyncio.sleep(.03)
+                yield sse("response.output_text.delta", delta="part")
+            yield response_event()
+
+        def upstream(request):
+            self.calls.append(request)
+            return self.stream_response(chunks)
+
+        self.install_proxy(upstream, timeout=.1, stream_idle_timeout=.2)
+        exchange = self.exchange()
+        await exchange.finish()
+        decoded = data_events(exchange.content)
+        self.assertEqual(decoded[-1]["type"], "response.completed")
+        self.assertEqual(sum(item["type"] == "response.output_text.delta" for item in decoded), 10)
+        self.assertTrue(self.streams[0].closed.is_set())
+        self.assertFalse(self.proxy._slots.locked())
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_downstream_progress_has_separate_per_write_timeout(self):
+        self.install_proxy(self.upstream, timeout=.2, stream_idle_timeout=.03)
+        exchange = self.exchange(send_delay=.08)
+        await exchange.finish()
+        self.assertEqual(data_events(exchange.content)[-1]["type"], "response.completed")
+        self.assertTrue(self.streams[0].closed.is_set())
+        self.assertFalse(self.proxy._slots.locked())
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_blocked_body_send_closes_upstream_without_replay(self):
+        self.install_proxy(self.upstream, timeout=.03)
+        exchange = self.exchange(block_body=True)
+        await exchange.finish()
+        self.assertEqual(exchange.start["status"], 200)
+        self.assertEqual(exchange.content, b"")
+        self.assertTrue(self.streams[0].closed.is_set())
+        self.assertFalse(self.proxy._slots.locked())
+        self.assertEqual(len(self.calls), 1)
 
     async def test_upstream_failed_event_keeps_terminal_type_but_sanitizes_error(self):
         async def chunks():

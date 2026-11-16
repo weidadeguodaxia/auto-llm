@@ -169,11 +169,12 @@ class OwnedStream:
     """Closeable async iterator, including before the first downstream read."""
 
     def __init__(self, client: httpx.AsyncClient, response: httpx.Response, public_model: str,
-                 api_key: str, deadline: float, max_event_bytes: int, release: Callable[[], None],
-                 headers: dict[str, str]):
+                 api_key: str, idle_timeout_seconds: float, max_event_bytes: int, release: Callable[[], None],
+                 headers: dict[str, str], *, send_timeout_seconds: float):
         self.status_code = response.status_code
         self.headers = headers
-        self.deadline = deadline
+        self.idle_timeout_seconds = idle_timeout_seconds
+        self.send_timeout_seconds = send_timeout_seconds
         self._client = client
         self._response = response
         self._release = release
@@ -187,7 +188,15 @@ class OwnedStream:
         return self
 
     async def _read_events(self):
-        async for chunk in self._response.aiter_bytes():
+        chunks = self._response.aiter_bytes()
+        while True:
+            try:
+                # Each received chunk (including heartbeats and partial SSE frames)
+                # starts a new idle window. Downstream backpressure is timed separately.
+                async with asyncio.timeout(self.idle_timeout_seconds):
+                    chunk = await anext(chunks)
+            except StopAsyncIteration:
+                return
             for event in self._decoder.feed(chunk):
                 if self._decoder.route_capture is not None:
                     await self._decoder.route_capture.commit()
@@ -197,8 +206,7 @@ class OwnedStream:
         if self._closed:
             raise StopAsyncIteration
         try:
-            async with asyncio.timeout_at(self.deadline):
-                body, terminal = await anext(self._events)
+            body, terminal = await anext(self._events)
             if terminal:
                 self.outcome = self._decoder.terminal_outcome
                 self.error_code = self._decoder.terminal_error_code

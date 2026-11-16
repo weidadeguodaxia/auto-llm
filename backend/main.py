@@ -444,9 +444,10 @@ class ManagedStreamingResponse(StreamingResponse):
     async def __call__(self, scope, receive, send):
         outcome, error_code = "cancelled", "cancelled"
         async def bounded_send(message):
-            # Leave one second for a final safe error after the upstream deadline.
-            # A stalled reader must not retain an upstream slot indefinitely.
-            async with asyncio.timeout_at(self.upstream.deadline + 1.0):
+            # Bound each downstream write independently of upstream reading.
+            # An active long stream must not expire, nor may a stalled reader
+            # retain an upstream slot indefinitely.
+            async with asyncio.timeout(self.upstream.send_timeout_seconds):
                 await send(message)
 
         body = asyncio.create_task(self.stream_response(bounded_send))

@@ -98,10 +98,13 @@ class ProxySettings:
     prohibited_origins: tuple[str, ...] = ()
     valid_environment: bool = field(default=True, repr=False)
     stream_max_event_bytes: int = 32 * 1024 * 1024
+    stream_idle_timeout_seconds: float = 300.0
 
     def validate(self) -> None:
         if (not self.valid_environment or type(self.timeout_seconds) not in {int, float}
                 or not math.isfinite(self.timeout_seconds) or not 0 < self.timeout_seconds <= 600
+                or type(self.stream_idle_timeout_seconds) not in {int, float}
+                or not math.isfinite(self.stream_idle_timeout_seconds) or self.stream_idle_timeout_seconds <= 0
                 or not isinstance(self.base_url, str) or not isinstance(self.policy_upstreams, dict)
                 or type(self.stream_max_event_bytes) is not int or self.stream_max_event_bytes < 1):
             raise ProxyError(503, "invalid_configuration")
@@ -119,15 +122,17 @@ def load_settings() -> ProxySettings:
     valid = True
     try:
         timeout = float(os.environ.get("AUTO_LLM_UPSTREAM_TIMEOUT_SECONDS", "120"))
+        stream_idle_timeout = float(os.environ.get("AUTO_LLM_STREAM_IDLE_TIMEOUT_SECONDS", "300"))
         policies = json.loads(os.environ.get("AUTO_LLM_POLICY_UPSTREAMS", "{}"))
         event_limit = int(os.environ.get("AUTO_LLM_STREAM_MAX_EVENT_BYTES", str(32 * 1024 * 1024)))
     except (ValueError, TypeError, OverflowError, RecursionError):
-        timeout, policies, event_limit, valid = float("nan"), {}, 0, False
+        timeout, stream_idle_timeout, policies, event_limit, valid = float("nan"), float("nan"), {}, 0, False
     origins = os.environ.get("AUTO_LLM_SERVICE_ORIGINS", "").strip()
     return ProxySettings(base_url=os.environ.get("AUTO_LLM_UPSTREAM_BASE_URL", "").strip(),
                          policy_upstreams=policies, timeout_seconds=timeout,
                          prohibited_origins=tuple(item.strip() for item in origins.split(",")) if origins else (),
-                         valid_environment=valid, stream_max_event_bytes=event_limit)
+                         valid_environment=valid, stream_max_event_bytes=event_limit,
+                         stream_idle_timeout_seconds=stream_idle_timeout)
 
 
 def _safe_headers(response: httpx.Response, api_key: str) -> dict[str, str]:
@@ -182,9 +187,11 @@ class BusinessProxy:
     async def aclose(self):
         await self._pool.aclose()
 
-    def _client(self):
+    def _client(self, *, stream: bool = False):
         transport = self.transport if self.transport is not None else self._pool.borrow(system_ssl_context)
-        return httpx.AsyncClient(timeout=self.settings.timeout_seconds, follow_redirects=False,
+        timeout = httpx.Timeout(self.settings.timeout_seconds,
+                                read=self.settings.stream_idle_timeout_seconds if stream else self.settings.timeout_seconds)
+        return httpx.AsyncClient(timeout=timeout, follow_redirects=False,
                                 verify=system_ssl_context() if self.transport is not None else True,
                                 trust_env=False, transport=transport)
 
@@ -303,7 +310,7 @@ class BusinessProxy:
         response = None
         transferred = False
         try:
-            client = self._client()
+            client = self._client(stream=True)
             async with asyncio.timeout_at(deadline):
                 request = client.build_request("POST", base_url + "/responses", json=payload,
                     headers={"Authorization": f"Bearer {api_key}", "Accept": "text/event-stream"})
@@ -318,8 +325,9 @@ class BusinessProxy:
             media_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             if media_type != "text/event-stream":
                 raise ProxyError(502, "invalid_response", headers)
-            result = OwnedStream(client, response, public_model, api_key, deadline,
-                                 self.settings.stream_max_event_bytes, self._slots.release, headers)
+            result = OwnedStream(client, response, public_model, api_key, self.settings.stream_idle_timeout_seconds,
+                                 self.settings.stream_max_event_bytes, self._slots.release, headers,
+                                 send_timeout_seconds=self.settings.timeout_seconds)
             transferred = True
             return result
         except (TimeoutError, httpx.TimeoutException):
