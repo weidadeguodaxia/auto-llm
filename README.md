@@ -1,6 +1,6 @@
 # Auto LLM
 
-当前版本：**0.2.2**。版本变更见 [更新记录](CHANGELOG.md)。
+版本变更见 [更新记录](CHANGELOG.md)。
 
 Auto LLM 是轻量级的大模型自动路由服务，提供 OpenAI 兼容的模型目录与 Responses 接口，以及 Web 管理界面。后端使用 Python、FastAPI，前端使用 React、Vite 和 TypeScript。
 
