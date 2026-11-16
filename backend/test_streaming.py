@@ -100,16 +100,83 @@ class StreamingTests(unittest.IsolatedAsyncioTestCase):
         for expected in [b"partial_image_b64", b"c3ludGhldGlj", b"nested-image-model", b"nested-tool", b"vendor-tool-model", b'"kept":true']:
             self.assertIn(expected, output)
 
-    async def test_terminal_closes_without_waiting_for_eof(self):
+    async def test_terminal_is_delivered_before_bounded_eof_cleanup(self):
         proxy = self.make_proxy([terminal()])
         self.stream.gate = asyncio.Event()
         stream = await self.open(proxy)
         result = await asyncio.wait_for(anext(stream), .2)
         self.assertIn(b"response.completed", result)
+        self.assertFalse(self.stream.closed)
+        self.assertTrue(proxy._slots.locked())
+        with self.assertRaises(StopAsyncIteration):
+            await asyncio.wait_for(anext(stream), .5)
         self.assertTrue(self.stream.closed)
         self.assertFalse(proxy._slots.locked())
+        self.assertEqual(stream.outcome, "completed")
         with self.assertRaises(StopAsyncIteration):
             await anext(stream)
+
+    async def test_cancel_during_drain_closes_and_releases_once(self):
+        proxy = self.make_proxy([terminal()])
+        self.stream.gate = asyncio.Event()
+        stream = await self.open(proxy)
+        await anext(stream)
+        cleanup = asyncio.create_task(anext(stream))
+        await asyncio.sleep(0)
+        self.assertTrue(proxy._slots.locked())
+        cleanup.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await cleanup
+        await stream.aclose()
+        self.assertTrue(self.stream.closed)
+        self.assertEqual(proxy._slots._value, 1)
+
+    async def test_explicit_close_after_terminal_does_not_wait_for_drain(self):
+        proxy = self.make_proxy([terminal()])
+        self.stream.gate = asyncio.Event()
+        stream = await self.open(proxy)
+        await anext(stream)
+        await asyncio.wait_for(stream.aclose(), .05)
+        self.assertTrue(self.stream.closed)
+        self.assertEqual(proxy._slots._value, 1)
+
+    async def test_drain_ignores_tail_without_rewriting_completion(self):
+        for chunks in ([terminal(), b"data: [DONE]\n\n"], [terminal() + b"private tail"]):
+            with self.subTest(chunks=chunks):
+                proxy = self.make_proxy(chunks)
+                stream = await self.open(proxy)
+                output = b"".join([chunk async for chunk in stream])
+                self.assertIn(b"response.completed", output)
+                self.assertNotIn(b"[DONE]", output)
+                self.assertNotIn(b"private tail", output)
+                self.assertEqual(stream.outcome, "completed")
+                self.assertIsNone(stream.error_code)
+                self.assertTrue(self.stream.closed)
+
+    async def test_drain_byte_limit_includes_terminal_chunk_tail(self):
+        for chunks in ([terminal(), b"x" * 65, b"unread"],
+                       [terminal() + b"x" * 65, b"unread"]):
+            with self.subTest(chunks=chunks), patch("backend.streaming._DRAIN_MAX_BYTES", 64):
+                proxy = self.make_proxy(chunks)
+                stream = await self.open(proxy)
+                output = b"".join([chunk async for chunk in stream])
+                self.assertIn(b"response.completed", output)
+                self.assertNotIn(b"unread", output)
+                self.assertEqual(self.stream.reads, len(chunks) - 1)
+                self.assertEqual(stream.outcome, "completed")
+                self.assertTrue(self.stream.closed)
+                self.assertFalse(proxy._slots.locked())
+
+    async def test_drain_network_error_does_not_rewrite_completed_result(self):
+        proxy = self.make_proxy([terminal()])
+        self.stream.fail = httpx.ReadError("synthetic private error")
+        stream = await self.open(proxy)
+        output = b"".join([chunk async for chunk in stream])
+        self.assertIn(b"response.completed", output)
+        self.assertNotIn(b"error", output)
+        self.assertEqual(stream.outcome, "completed")
+        self.assertTrue(self.stream.closed)
+        self.assertFalse(proxy._slots.locked())
 
     async def test_truncated_or_done_only_stream_never_fakes_completion(self):
         for chunks in [[], [event("response.output_text.delta", delta="part")], [b"data: [DONE]\n\n"],

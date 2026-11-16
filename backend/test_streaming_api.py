@@ -185,6 +185,45 @@ class StreamingApiTests(AccessApiFixture):
         self.assertTrue(self.streams[0].closed.is_set())
         self.assertFalse(self.proxy._slots.locked())
 
+    async def test_terminal_reaches_client_before_eof_cleanup_without_detached_work(self):
+        release = asyncio.Event()
+        async def chunks():
+            yield response_event()
+            await release.wait()
+        def upstream(request):
+            self.calls.append(request)
+            return self.stream_response(chunks)
+        self.install_proxy(upstream)
+        exchange = self.exchange()
+        await exchange.wait_for(lambda: b"response.completed" in exchange.content)
+        self.assertFalse(release.is_set())
+        self.assertFalse(self.streams[0].closed.is_set())
+        self.assertTrue(self.proxy._slots.locked())
+        await exchange.finish()  # Bounded drain must finish even without EOF.
+        self.assertEqual([item["type"] for item in data_events(exchange.content)], ["response.completed"])
+        self.assertTrue(self.streams[0].closed.is_set())
+        self.assertTrue(self.streams[0].finished.is_set())
+        self.assertFalse(self.proxy._slots.locked())
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_disconnect_after_terminal_cancels_cleanup_and_releases_capacity(self):
+        release = asyncio.Event()
+        async def chunks():
+            yield response_event()
+            await release.wait()
+        def upstream(request):
+            self.calls.append(request)
+            return self.stream_response(chunks)
+        self.install_proxy(upstream)
+        exchange = self.exchange()
+        await exchange.wait_for(lambda: b"response.completed" in exchange.content)
+        exchange.disconnected.set()
+        await exchange.finish()
+        self.assertTrue(self.streams[0].closed.is_set())
+        self.assertTrue(self.streams[0].finished.is_set())
+        self.assertEqual(self.proxy._slots._value, 1)
+        self.assertEqual(len(self.calls), 1)
+
     async def test_tools_images_model_mapping_and_request_fields_are_preserved(self):
         events = [
             response_event("response.created", model="up-a-sol"),

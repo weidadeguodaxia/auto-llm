@@ -15,6 +15,9 @@ from backend.tls import is_certificate_error
 
 _NEWLINE = re.compile(rb"[\r\n]")
 _TERMINAL = {"response.completed": "completed", "response.failed": "failed", "response.incomplete": "incomplete"}
+# Reuse is best-effort, never a reason to wait indefinitely after completion.
+_DRAIN_TIMEOUT_SECONDS = 0.1
+_DRAIN_MAX_BYTES = 64 * 1024
 
 
 def _json_bytes(value: dict) -> bytes:
@@ -36,6 +39,7 @@ class SSEDecoder:
         self.sequence_number = -1
         self.terminal_outcome: str | None = None
         self.terminal_error_code: str | None = None
+        self.terminal_tail_bytes = 0
         self.usage_capture = None
         self.route_capture = None
 
@@ -69,7 +73,10 @@ class SSEDecoder:
             lines, self._lines = self._lines, []
             self._size = 0
             if lines:
-                yield self._event(lines)
+                event = self._event(lines)
+                if event[1]:
+                    self.terminal_tail_bytes = len(chunk) - offset
+                yield event
 
     def error_event(self, code: str) -> bytes:
         if code not in _MESSAGES:
@@ -179,22 +186,23 @@ class OwnedStream:
         self._response = response
         self._release = release
         self._closed = False
+        self._terminal = False
         self.outcome: str | None = None
         self.error_code: str | None = None
         self._decoder = SSEDecoder(public_model, api_key, max_event_bytes)
+        self._chunks = self._response.aiter_bytes()
         self._events = self._read_events()
 
     def __aiter__(self):
         return self
 
     async def _read_events(self):
-        chunks = self._response.aiter_bytes()
         while True:
             try:
                 # Each received chunk (including heartbeats and partial SSE frames)
                 # starts a new idle window. Downstream backpressure is timed separately.
                 async with asyncio.timeout(self.idle_timeout_seconds):
-                    chunk = await anext(chunks)
+                    chunk = await anext(self._chunks)
             except StopAsyncIteration:
                 return
             for event in self._decoder.feed(chunk):
@@ -205,12 +213,20 @@ class OwnedStream:
     async def __anext__(self) -> bytes:
         if self._closed:
             raise StopAsyncIteration
+        if self._terminal:
+            # The previous iteration already delivered the terminal event. Keep
+            # ownership/admission until EOF or bounded cleanup, without a detached
+            # task that could outlive the ASGI request or service shutdown.
+            await self._drain_and_close()
+            raise StopAsyncIteration
         try:
             body, terminal = await anext(self._events)
             if terminal:
                 self.outcome = self._decoder.terminal_outcome
                 self.error_code = self._decoder.terminal_error_code
-                await self.aclose()
+                self._terminal = True
+                if self.outcome not in {"completed", "incomplete"}:
+                    await self.aclose()
             return body
         except StopAsyncIteration:
             self.outcome, self.error_code = "failed", "stream_incomplete"
@@ -232,6 +248,27 @@ class OwnedStream:
         await self.aclose()
         return self._decoder.error_event(code)
 
+    async def _drain_and_close(self) -> None:
+        try:
+            # Do not parse/forward trailing events or change already-committed
+            # usage and continuation state. Include bytes in the terminal chunk.
+            remaining = _DRAIN_MAX_BYTES - self._decoder.terminal_tail_bytes
+            if remaining < 0:
+                return
+            async with asyncio.timeout(_DRAIN_TIMEOUT_SECONDS):
+                while True:
+                    try:
+                        chunk = await anext(self._chunks)
+                    except StopAsyncIteration:
+                        return
+                    remaining -= len(chunk)
+                    if remaining < 0:
+                        return
+        except (TimeoutError, httpx.HTTPError):
+            pass  # Completion was delivered; failed reuse must not rewrite it.
+        finally:
+            await self.aclose()
+
     async def aclose(self) -> None:
         if self._closed:
             return
@@ -243,5 +280,8 @@ class OwnedStream:
                 try:
                     await self._client.aclose()
                 finally:
-                    self._release()
-                    await self._events.aclose()
+                    try:
+                        await self._events.aclose()
+                        await self._chunks.aclose()
+                    finally:
+                        self._release()

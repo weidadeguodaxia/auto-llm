@@ -87,13 +87,17 @@ class BorrowedTransport(httpx.AsyncBaseTransport):
 class TransportPool:
     def __init__(self, capacity):
         self.capacity = capacity
+        self.keepalive_connections = min(capacity, integer_setting(
+            "AUTO_LLM_HTTP_MAX_KEEPALIVE_CONNECTIONS", 64, minimum=0))
+        self.keepalive_expiry = seconds_setting("AUTO_LLM_HTTP_KEEPALIVE_EXPIRY_SECONDS", 30)
         self._transport = None
 
     def borrow(self, ssl_context):
         if self._transport is None:
             self._transport = httpx.AsyncHTTPTransport(verify=ssl_context(), trust_env=False, retries=0,
                 limits=httpx.Limits(max_connections=self.capacity,
-                                   max_keepalive_connections=min(self.capacity, 64), keepalive_expiry=30))
+                                   max_keepalive_connections=self.keepalive_connections,
+                                   keepalive_expiry=self.keepalive_expiry))
         return BorrowedTransport(self._transport)
 
     async def aclose(self):

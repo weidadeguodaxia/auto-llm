@@ -1,16 +1,61 @@
 """Queue and connection-reuse tests with synthetic requests/local loopback only."""
 import asyncio
 import json
+import os
 import unittest
 from unittest.mock import patch
 
 import httpx
-from backend.outbound import Admission, AdmissionBusy
+from backend.outbound import Admission, AdmissionBusy, TransportPool
 from backend.proxy import BusinessProxy, ProxySettings, ProxyError
 from backend.jev import async_classify, JevSettings
 from backend.luna import LunaClassifier, LunaSettings
 from backend.classification import ClassificationInput
 from backend.test_live_chain import jev_answer, luna_answer
+
+
+class TransportPoolSettingsTests(unittest.TestCase):
+    def test_defaults_and_capacity_cap(self):
+        with patch.dict(os.environ, {}, clear=True):
+            pool = TransportPool(256)
+            self.assertEqual((pool.keepalive_connections, pool.keepalive_expiry), (64, 30))
+            self.assertEqual(TransportPool(16).keepalive_connections, 16)
+
+    def test_configured_limits_reach_transport_without_enabling_retries(self):
+        with patch.dict(os.environ, {
+            "AUTO_LLM_HTTP_MAX_KEEPALIVE_CONNECTIONS": "100",
+            "AUTO_LLM_HTTP_KEEPALIVE_EXPIRY_SECONDS": "12.5",
+        }, clear=True), patch("backend.outbound.httpx.AsyncHTTPTransport") as factory:
+            pool = TransportPool(32)
+            first = pool.borrow(lambda: "synthetic-tls-context")
+            second = pool.borrow(lambda: self.fail("pool must not be recreated"))
+            limits = factory.call_args.kwargs["limits"]
+            self.assertEqual(limits.max_connections, 32)
+            self.assertEqual(limits.max_keepalive_connections, 32)
+            self.assertEqual(limits.keepalive_expiry, 12.5)
+            self.assertEqual(factory.call_args.kwargs["retries"], 0)
+            self.assertFalse(factory.call_args.kwargs["trust_env"])
+            self.assertIs(first.transport, second.transport)
+            factory.assert_called_once()
+
+    def test_zero_disables_idle_reuse(self):
+        with patch.dict(os.environ, {
+            "AUTO_LLM_HTTP_MAX_KEEPALIVE_CONNECTIONS": "0",
+            "AUTO_LLM_HTTP_KEEPALIVE_EXPIRY_SECONDS": "0",
+        }, clear=True):
+            pool = TransportPool(256)
+            self.assertEqual((pool.keepalive_connections, pool.keepalive_expiry), (0, 0))
+
+    def test_invalid_environment_fails_closed(self):
+        cases = {
+            "AUTO_LLM_HTTP_MAX_KEEPALIVE_CONNECTIONS": ("-1", "1.5", "nan", "true"),
+            "AUTO_LLM_HTTP_KEEPALIVE_EXPIRY_SECONDS": ("-1", "nan", "inf", "true"),
+        }
+        for name, values in cases.items():
+            for value in values:
+                with self.subTest(name=name, value=value), patch.dict(os.environ, {name: value}, clear=True):
+                    with self.assertRaises(RuntimeError):
+                        TransportPool(256)
 
 
 class AdmissionTests(unittest.IsolatedAsyncioTestCase):
