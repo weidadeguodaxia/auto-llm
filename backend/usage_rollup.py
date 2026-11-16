@@ -28,17 +28,13 @@ UPSERT = (' ON CONFLICT('+','.join(KEYS)+') DO UPDATE SET '+
 
 
 def initialize(db):
-    db.execute('CREATE TABLE IF NOT EXISTS usage_aggregate_state (id INTEGER PRIMARY KEY, version INTEGER NOT NULL)')
-    version = db.execute('SELECT version FROM usage_aggregate_state WHERE id=1').fetchone()
-    db.execute('CREATE TABLE IF NOT EXISTS usage_hourly (hour INTEGER NOT NULL,'+
-               ','.join(name+(' INTEGER' if name == 'status' else ' TEXT')+' NOT NULL' for name in DIMENSIONS)+','+
-               ','.join(name+' REAL NOT NULL' if name in ('cost_usd_sum','ttft_ms_sum','duration_ms_sum') else name+' INTEGER NOT NULL' for name in METRICS)+
-               ',PRIMARY KEY('+','.join(KEYS)+')) WITHOUT ROWID')
-    if version is None:
-        rebuild(db)
-        db.execute('INSERT INTO usage_aggregate_state VALUES (1,1)')
-    elif version[0] != 1:
-        raise ValueError('unsupported_usage_aggregate_version')
+    """Upgrade legacy details; never silently repair a tracked, damaged schema.
+
+    The migration runner owns its transactions. New files should be created by
+    UsageStore; this compatibility entry point is for existing databases only.
+    """
+    from backend.migrations import migrate_connection
+    return migrate_connection(db, "usage")
 
 
 def rebuild(db, hours=None):

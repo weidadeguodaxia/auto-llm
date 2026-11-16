@@ -1,0 +1,24 @@
+[Unit]
+Description=Auto LLM forward-only update worker
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/lion/auto-llm/.deploy/updater
+EnvironmentFile=/opt/lion/auto-llm/.env.managed
+Environment=AUTO_LLM_INSTALL_ROOT=/opt/lion/auto-llm
+Environment=AUTO_LLM_CONFIG_DB=/opt/lion/auto-llm/var/config.sqlite3
+Environment=AUTO_LLM_USAGE_DB=/opt/lion/auto-llm/var/usage.sqlite3
+Environment=AUTO_LLM_CONTINUATIONS_DB=/opt/lion/auto-llm/var/continuations.sqlite3
+Environment=AUTO_LLM_SECRETS_DB=/opt/lion/auto-llm/var/api-keys.sqlite3
+Environment=AUTO_LLM_SECRETS_KEY_FILE=/opt/lion/auto-llm/var/.keys/api-keys.master
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/lion/auto-llm/.venv/bin/python -m backend.updater --root /opt/lion/auto-llm --serve
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+NoNewPrivileges=true
+UMask=0077
+
+[Install]
+WantedBy=default.target

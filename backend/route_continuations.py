@@ -10,7 +10,8 @@ from threading import RLock
 import time
 import sqlite3
 
-from backend.sqlite_writer import SQLiteWriter, initialize_database
+from backend.sqlite_writer import SQLiteWriter
+from backend.migrations import migrate_database
 
 from fastapi import HTTPException
 
@@ -118,11 +119,7 @@ class PersistentContinuationRoutes:
         if not 0 < ttl < float('inf'):
             raise ValueError('Continuation TTL must be positive and finite')
         self.ttl, self.clock = ttl, clock
-        def initialize(db):
-            db.execute("CREATE TABLE IF NOT EXISTS route_bindings (scope TEXT NOT NULL, call_hash TEXT NOT NULL, "
-                       "kind TEXT, binding TEXT, expires_at REAL NOT NULL, PRIMARY KEY(scope,call_hash)) WITHOUT ROWID")
-            db.execute("CREATE INDEX IF NOT EXISTS route_expiry ON route_bindings(expires_at)")
-        initialize_database(path, initialize)
+        migrate_database("continuations", path, create=True)
         self.writer = SQLiteWriter(path)
 
     async def aprune(self):

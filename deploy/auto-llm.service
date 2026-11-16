@@ -9,7 +9,13 @@ Type=simple
 WorkingDirectory=/opt/lion/auto-llm/.deploy/current
 EnvironmentFile=/opt/lion/auto-llm/.env.managed
 Environment=PYTHONDONTWRITEBYTECODE=1
-ExecStart=/opt/lion/auto-llm/.venv/bin/python -m uvicorn backend.main:app --host 10.188.0.98 --port 8000 --no-access-log --proxy-headers --forwarded-allow-ips=10.188.0.97
+Environment=AUTO_LLM_INSTALL_ROOT=/opt/lion/auto-llm
+Environment=AUTO_LLM_CONFIG_DB=/opt/lion/auto-llm/var/config.sqlite3
+Environment=AUTO_LLM_USAGE_DB=/opt/lion/auto-llm/var/usage.sqlite3
+Environment=AUTO_LLM_CONTINUATIONS_DB=/opt/lion/auto-llm/var/continuations.sqlite3
+Environment=AUTO_LLM_SECRETS_DB=/opt/lion/auto-llm/var/api-keys.sqlite3
+Environment=AUTO_LLM_SECRETS_KEY_FILE=/opt/lion/auto-llm/var/.keys/api-keys.master
+ExecStart=/bin/sh /opt/lion/auto-llm/.deploy/updater/run_managed.sh
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=30

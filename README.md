@@ -15,7 +15,7 @@ systemctl --user status auto-llm.service
 journalctl --user -u auto-llm.service -n 100 --no-pager
 ```
 
-服务可通过 `systemctl --user start auto-llm.service` 启动，停止或重启时分别将 `start` 改为 `stop` 或 `restart`。工作区修改不会自动进入发布快照；首次安装、HTTPS、快照升级、备份及回退步骤见 [部署指南](docs/deployment.md)，历次上线证据见 [部署历史](docs/deployment-history.md)，服务单元见 [deploy/auto-llm.service](deploy/auto-llm.service)。
+服务可通过 `systemctl --user start auto-llm.service` 启动，停止或重启时分别将 `start` 改为 `stop` 或 `restart`。工作区修改不会自动进入发布快照；首次安装、HTTPS 和快照部署见 [部署指南](docs/deployment.md)，不备份、不降级的在线更新与顺序数据库迁移见 [更新指南](docs/updates.md)。历次上线证据见 [部署历史](docs/deployment-history.md)，服务单元见 [deploy/auto-llm.service](deploy/auto-llm.service)。
 
 ### 新环境手动启动
 

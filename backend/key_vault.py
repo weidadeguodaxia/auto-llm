@@ -19,6 +19,8 @@ import stat
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from backend.migrations import inspect_connection, latest_version, migrate_connection
+
 
 class KeyVaultError(Exception):
     def __init__(self):
@@ -129,7 +131,7 @@ class KeyVault:
         db = None
         try:
             created = False
-            if master is not None:
+            if master is not None and write:
                 try:
                     fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_NOFOLLOW, 0o600)
                     os.close(fd)
@@ -137,31 +139,44 @@ class KeyVault:
                 except FileExistsError:
                     pass
             _private_file(self.path)
+            master = master if master is not None else self._master()
             db = sqlite3.connect(self.path.as_uri() + ("?mode=rw" if write else "?mode=ro"), uri=True, timeout=5)
-            if created:
-                with db:
-                    db.execute(f"PRAGMA application_id = {_APPLICATION_ID}")
-                    db.execute("PRAGMA user_version = 1")
-                    db.execute("CREATE TABLE secrets (id TEXT PRIMARY KEY, scope TEXT NOT NULL, "
-                               "binding TEXT NOT NULL, ciphertext BLOB NOT NULL)")
-                    db.execute("CREATE TABLE vault_metadata (id INTEGER PRIMARY KEY CHECK(id=1), key_check BLOB NOT NULL)")
-                    db.execute("INSERT INTO vault_metadata VALUES (1, ?)", (self._encrypt(master, _CHECK, _CHECK),))
-            elif (db.execute("PRAGMA application_id").fetchone()[0] != _APPLICATION_ID
-                  or db.execute("PRAGMA user_version").fetchone()[0] != 1
-                  or [row[1] for row in db.execute("PRAGMA table_info(secrets)")]
-                     != ["id", "scope", "binding", "ciphertext"]):
-                raise KeyVaultError()
-            if master is not None:
-                row = db.execute("SELECT key_check FROM vault_metadata WHERE id=1").fetchone()
-                if row is None or self._decrypt(master, row[0], _CHECK) != _CHECK:
-                    raise KeyVaultError()
-            if not write:
+            if write:
+                migrate_connection(db, "key_vault", create=created,
+                                   key_check=self._encrypt(master, _CHECK, _CHECK) if created else None,
+                                   validate=lambda connection: self._verify_master(connection, master))
+            else:
                 db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+                version, tracked = inspect_connection(db, "key_vault")
+                self._verify_master(db, master)
+                db.commit()
+                if not tracked or version < latest_version("key_vault"):
+                    db.close()
+                    db = None
+                    self.migrate()
+                    return self._connect(master=master)
             return db
         except (OSError, sqlite3.Error, KeyVaultError, InvalidTag, ValueError):
             if db is not None:
                 db.close()
             raise KeyVaultError() from None
+
+    def _verify_master(self, db, master):
+        row = db.execute("SELECT key_check FROM vault_metadata WHERE id=1").fetchone()
+        if row is None or self._decrypt(master, row[0], _CHECK) != _CHECK:
+            raise KeyVaultError()
+
+    def migrate(self):
+        """Updater entry point: existing vault only, never create/replace a key."""
+        _private_file(self.path)
+        master = self._master()
+        with self._write_lock():
+            _private_file(self.path)
+            with closing(sqlite3.connect(self.path.as_uri() + "?mode=rw", uri=True,
+                                         timeout=5, isolation_level=None)) as db:
+                return migrate_connection(db, "key_vault",
+                                          validate=lambda connection: self._verify_master(connection, master))
 
     @staticmethod
     def new_ref() -> str:

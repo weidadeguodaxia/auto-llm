@@ -14,7 +14,8 @@ import uuid
 
 import anyio
 
-from backend.sqlite_writer import SQLiteWriter, initialize_database, open_database
+from backend.sqlite_writer import SQLiteWriter, open_database
+from backend.migrations import USAGE_COLUMNS, migrate_database
 from backend import usage_rollup
 
 logger = logging.getLogger(__name__)
@@ -31,15 +32,7 @@ def count(value):
     return value if type(value) is int and 0 <= value <= 10**12 else None
 
 
-COLUMNS = {
-    "id": "TEXT PRIMARY KEY", "created_at": "REAL NOT NULL", "key_id": "TEXT NOT NULL",
-    "key_name": "TEXT NOT NULL", "requested_model": "TEXT", "upstream_model": "TEXT",
-    "provider_name": "TEXT", "source_ip": "TEXT", "user_agent": "TEXT", "endpoint": "TEXT",
-    "request_type": "TEXT", "status": "INTEGER", "outcome": "TEXT", "input_tokens": "INTEGER",
-    "output_tokens": "INTEGER", "reasoning_tokens": "INTEGER", "cached_tokens": "INTEGER",
-    "cache_write_tokens": "INTEGER", "ttft_ms": "REAL", "duration_ms": "REAL", "tokens_per_second": "REAL",
-    "error_summary": "TEXT", "cost_usd": "REAL", "price_version": "TEXT", "cost_note": "TEXT",
-}
+COLUMNS = USAGE_COLUMNS.copy()
 
 
 class UsageStore:
@@ -48,13 +41,7 @@ class UsageStore:
             raise ValueError("Usage retention days must be nonnegative")
         self.path = Path(path)
         self.retention_days = retention_days
-        def initialize(db):
-            db.execute("CREATE TABLE IF NOT EXISTS requests (" + ",".join(f"{k} {v}" for k, v in COLUMNS.items()) + ")")
-            db.execute("CREATE INDEX IF NOT EXISTS usage_time ON requests(created_at DESC)")
-            db.execute("CREATE INDEX IF NOT EXISTS usage_key_time ON requests(key_id, created_at DESC)")
-            db.execute("CREATE TABLE IF NOT EXISTS prices (singleton INTEGER PRIMARY KEY CHECK(singleton=1), document TEXT NOT NULL)")
-            usage_rollup.initialize(db)
-        initialize_database(self.path, initialize)
+        migrate_database("usage", self.path, create=True)
         self.writer = SQLiteWriter(self.path)
 
     def connect(self):

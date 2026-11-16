@@ -251,6 +251,9 @@ class UsagePersistenceTests(unittest.TestCase):
         self.store.close()
         with sqlite3.connect(self.path) as db:
             db.execute('DROP TABLE usage_hourly');db.execute('DROP TABLE usage_aggregate_state')
+            # Authentic pre-migration details-only store, not a damaged tracked database.
+            db.execute('DROP TABLE schema_migrations')
+            db.execute('PRAGMA application_id=0');db.execute('PRAGMA user_version=0')
         reopened=UsageStore(self.path);self.addCleanup(reopened.close)
         self.assertEqual(reopened.query(start=0,end=1e9)['stats']['total'],20)
         cutoff=self.row(8)['created_at']

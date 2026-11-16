@@ -3,6 +3,7 @@ import {
   Activity,
   ArrowRight,
   ArrowUpRight,
+  ArrowUpToLine,
   Check,
   ChevronRight,
   CircleAlert,
@@ -40,8 +41,10 @@ import Observability from "./Observability";
 import UsageStatistics from "./UsageStatistics";
 import ClassifierConnectionEditor from "./ClassifierConnectionEditor";
 import AccessManagement, { ModelMappingEditor } from "./AccessManagement";
+import SystemUpdate from "./SystemUpdate";
+import { version as appVersion } from "../package.json";
 
-type View = "overview" | "rules" | "models" | "fallback" | "observability" | "providers" | "keys" | "usage";
+type View = "overview" | "rules" | "models" | "fallback" | "observability" | "providers" | "keys" | "usage" | "updates";
 const views = [
   { id: "overview", label: "路由试验台", icon: Activity },
   { id: "rules", label: "策略管理", icon: GitBranch },
@@ -51,6 +54,7 @@ const views = [
   { id: "usage", label: "使用统计", icon: Activity },
   { id: "fallback", label: "决策模型设置", icon: Settings2 },
   { id: "observability", label: "运行记录", icon: ListTree },
+  { id: "updates", label: "系统更新", icon: ArrowUpToLine },
 ] as const;
 const TIERS: Tier[] = ["SIMPLE", "MEDIUM", "COMPLEX", "REASONING"];
 const examples = [
@@ -186,7 +190,7 @@ export default function App() {
           </svg>
         </a>
         <nav>
-          {views.filter((item) => auth?.mode === "managed" || !["providers", "keys"].includes(item.id)).map(({ id, label, icon: Icon }) => (
+          {views.filter((item) => auth?.mode === "managed" || !["providers", "keys", "updates"].includes(item.id)).map(({ id, label, icon: Icon }) => (
             <a
               key={id}
               href={`#${id}`}
@@ -218,7 +222,7 @@ export default function App() {
       </aside>}
       <main>
         {showNavigation && <select className="mobile-navigation" aria-label="页面导航" value={view} onChange={(event) => navigate(event.target.value as View)}>
-          {views.filter((item) => auth?.mode === "managed" || !["providers", "keys"].includes(item.id)).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          {views.filter((item) => auth?.mode === "managed" || !["providers", "keys", "updates"].includes(item.id)).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
         </select>}
         <header className="topbar">
           <a href="#overview" className="wordmark">
@@ -238,7 +242,13 @@ export default function App() {
           </div>
         </header>
         <div className="canvas">
-          {loadError ? (
+          {auth?.mode === "managed" && !auth.authenticated ? (
+            <Login configured={auth.configured} notice={authNotice} onLogin={loggedIn} />
+          ) : showNavigation && view === "updates" ? (
+            auth?.mode === "managed" ? <SystemUpdate /> : (
+              <section className="panel load-state"><h1>需要管理模式</h1><p>系统更新仅向已登录的管理员开放。</p></section>
+            )
+          ) : loadError ? (
             <section className="panel load-state">
               <h1>后端连接失败</h1>
               <p>{loadError}</p>
@@ -246,8 +256,6 @@ export default function App() {
                 重试连接 <RotateCcw size={14} />
               </button>
             </section>
-          ) : auth?.mode === "managed" && !auth.authenticated ? (
-            <Login configured={auth.configured} notice={authNotice} onLogin={loggedIn} />
           ) : !config ? (
             <section className="panel load-state" role="status">
               <Loader2 className="spin" size={20} /> 正在读取配置…
@@ -360,7 +368,7 @@ export default function App() {
                 <UsageStatistics managed={auth?.mode === "managed"} />
               ) : view === "observability" ? (
                 <Observability managed={auth?.mode === "managed"} />
-              ) : (
+              ) : view === "rules" || view === "models" || view === "fallback" ? (
                 <Settings
                   key={view}
                   view={view}
@@ -376,10 +384,10 @@ export default function App() {
                   access={access}
                   accessError={accessError}
                 />
-              )}
+              ) : null}
               <footer>
                 <span>
-                  Auto LLM <span className="footer-divider">/</span> {auth?.mode === "managed" ? "v0.2 管理模式" : "v0.2 local demo"}
+                  Auto LLM <span className="footer-divider">/</span> v{appVersion} {auth?.mode === "managed" ? "管理模式" : "local demo"}
                 </span>
                 <span>{auth?.mode === "managed" ? "配置受管理会话保护 · 不保存任务内容" : "Demo 无管理鉴权 · 不保存任务内容"}</span>
               </footer>
@@ -878,7 +886,7 @@ function Settings({
   access,
   accessError,
 }: {
-  view: Exclude<View, "overview" | "observability" | "providers" | "keys" | "usage">;
+  view: "rules" | "models" | "fallback";
   config: Config;
   onSave: (config: Config) => void;
   onInvalidate: () => void;

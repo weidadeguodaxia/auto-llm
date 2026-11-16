@@ -9,6 +9,8 @@ from pathlib import Path
 from threading import RLock
 from urllib.parse import urlsplit
 
+from backend.migrations import MigrationError, latest_version, migrate_connection
+
 
 class ConfigStoreError(Exception):
     MESSAGES = {
@@ -154,7 +156,11 @@ class ConfigStore:
             if created:
                 self._initialize()
             else:
+                migrate_connection(self._db, "config")
                 self._check_schema()
+        except MigrationError:
+            self.close()
+            raise ConfigStoreError("corrupt") from None
         except ConfigStoreError:
             self.close()
             raise
@@ -171,25 +177,12 @@ class ConfigStore:
         return self._db
 
     def _initialize(self) -> None:
-        db = self._connection()
-        db.execute("BEGIN IMMEDIATE")
-        try:
-            db.execute(f"PRAGMA application_id = {_APPLICATION_ID}")
-            db.execute("PRAGMA user_version = 1")
-            db.execute("CREATE TABLE revisions (revision INTEGER PRIMARY KEY AUTOINCREMENT, "
-                       "created_at TEXT NOT NULL, config_json TEXT NOT NULL)")
-            db.execute("CREATE TABLE state (id INTEGER PRIMARY KEY CHECK (id = 1), "
-                       "revision INTEGER REFERENCES revisions(revision))")
-            db.execute("INSERT INTO state (id, revision) VALUES (1, NULL)")
-            db.execute("COMMIT")
-        except BaseException:
-            db.execute("ROLLBACK")
-            raise
+        migrate_connection(self._connection(), "config", create=True)
 
     def _check_schema(self) -> None:
         db = self._connection()
         if (db.execute("PRAGMA application_id").fetchone()[0] != _APPLICATION_ID
-                or db.execute("PRAGMA user_version").fetchone()[0] != 1):
+                or db.execute("PRAGMA user_version").fetchone()[0] != latest_version("config")):
             raise ConfigStoreError("corrupt")
         expected = {"revisions": ["revision", "created_at", "config_json"], "state": ["id", "revision"]}
         for table, columns in expected.items():

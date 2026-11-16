@@ -1,0 +1,128 @@
+.system-update {
+  display: grid;
+  gap: 20px;
+  font-size: 13px;
+  line-height: 1.7;
+  min-width: 0;
+}
+.system-update .page-title { margin-bottom: 0; }
+.system-update .panel { display: grid; gap: 16px; }
+.system-update .system-update-actions,
+.system-update-dialog .system-update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.system-update .system-update-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.system-update .system-update-warning,
+.system-update-dialog .system-update-warning {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 16px;
+  line-height: 1.8;
+}
+.system-update .system-update-warning strong,
+.system-update-dialog .system-update-warning strong { color: var(--warning); }
+.system-update .system-update-warning p,
+.system-update-dialog .system-update-warning p + p { margin-top: 6px; }
+.system-update .system-update-message {
+  color: var(--warning);
+  overflow-wrap: anywhere;
+}
+.system-update .system-update-versions {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  margin: 0;
+}
+.system-update .system-update-versions dt { color: var(--muted); font-size: 12px; }
+.system-update .system-update-versions dd {
+  margin: 4px 0 0;
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.system-update .system-update-notes { border-top: 1px solid var(--line); padding-top: 12px; }
+.system-update .system-update-notes summary { cursor: pointer; }
+.system-update .system-update-notes p { margin-top: 10px; }
+.system-update .system-update-release-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
+.system-update code,
+.system-update-dialog h2 { overflow-wrap: anywhere; }
+.system-update .system-update-stages {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.system-update .system-update-stages li {
+  padding: 8px 10px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.system-update .system-update-stages [aria-current="step"] {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.system-update .system-update-status.failed { color: var(--negative); }
+.system-update .system-update-status.succeeded { color: var(--positive); }
+.system-update .system-update-status.running { color: var(--accent); }
+.system-update .system-update-history { list-style: none; padding: 0; margin: 0; }
+.system-update .system-update-history li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 0;
+  border-top: 1px solid var(--line);
+}
+.system-update .system-update-history li > div { min-width: 0; overflow-wrap: anywhere; }
+.system-update .system-update-history button { flex-shrink: 0; }
+.system-update-dialog {
+  width: min(560px, calc(100% - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+  background: var(--panel);
+  color: inherit;
+  border: 1px solid var(--control);
+  border-radius: 6px;
+  padding: 24px;
+  font-size: 13px;
+  line-height: 1.7;
+}
+.system-update-dialog::backdrop { background: rgb(0 0 0 / 65%); }
+.system-update-dialog form { display: grid; gap: 16px; }
+.system-update-dialog input {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 12px;
+  background: var(--bg);
+  color: inherit;
+  border: 1px solid var(--control);
+  border-radius: 6px;
+}
+.system-update-dialog .system-update-actions { justify-content: flex-end; }
+@media (max-width: 900px) {
+  .system-update .system-update-versions,
+  .system-update .system-update-stages { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 600px) {
+  .system-update .page-title { flex-direction: column; gap: 12px; }
+  .system-update .panel { padding: 18px 16px; }
+  .system-update .system-update-history li { align-items: flex-start; flex-direction: column; }
+  .system-update button,
+  .system-update-dialog button { min-height: 44px; }
+  .system-update-dialog { padding: 18px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .system-update .spin { animation: none; }
+}

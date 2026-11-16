@@ -30,6 +30,7 @@ from backend.luna import LunaClassifier, load_settings as load_luna_settings
 from backend.config_store import ConfigStore, ConfigStoreError
 from backend.security import ADMIN_COOKIE, Security, load_security_settings
 from backend.version import __version__
+from backend.update_gate import UpdateGate, UpdateGateMiddleware
 from backend.proxy import BusinessProxy, ProxyError, load_settings as load_proxy_settings
 from backend.observability import ObservationStore, load_settings as load_observation_settings
 from backend.classifier_store import ClassifierConnectionStore, ClassifierStoreError
@@ -61,6 +62,7 @@ CLASSIFIER_STORE: ClassifierConnectionStore | None = None
 _classifier_lock = RLock()
 _luna_connection_cache = None
 CONTINUATIONS = ContinuationRoutes()
+UPDATE_GATE = UpdateGate()
 
 
 class DemoModel(BaseModel):
@@ -310,7 +312,12 @@ async def lifespan(app: FastAPI):
                             import logging
                             logging.getLogger(__name__).warning("%s_retention_failed", name)
             maintenance_task = asyncio.create_task(maintain())
-        yield
+        update_gate_task = asyncio.create_task(UPDATE_GATE.report())
+        try:
+            yield
+        finally:
+            update_gate_task.cancel()
+            await asyncio.gather(update_gate_task, return_exceptions=True)
     finally:
         if maintenance_task is not None:
             maintenance_task.cancel()
@@ -772,6 +779,13 @@ class RestoreConfig(BaseModel):
 def health() -> dict[str, str]:
     return {"status": "ok" if SECURITY.settings.mode == "demo" or SECURITY.configured else "blocked",
             "mode": SECURITY.settings.mode}
+
+
+@app.get("/health/version")
+def health_version() -> dict:
+    from backend.update_state import read_json
+    manifest = read_json(Path(__file__).resolve().parent.parent / "manifest.json", {})
+    return {"version": __version__, "commit": manifest.get("commit")}
 
 
 @app.get("/api/auth/status")
@@ -1509,6 +1523,9 @@ def _usage_identity(scope):
 from backend.usage_api import build_usage_router
 app.include_router(build_usage_router(sys.modules[__name__]))
 app.add_middleware(UsageMiddleware, identity=_usage_identity, store=lambda: _usage_store())
+from backend.update_api import build_update_router
+app.include_router(build_update_router(sys.modules[__name__]))
+app.add_middleware(UpdateGateMiddleware, gate=UPDATE_GATE)
 
 web_dist = Path(__file__).resolve().parent.parent / "web" / "dist"
 if web_dist.is_dir():
