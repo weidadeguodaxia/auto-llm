@@ -504,6 +504,13 @@ async def usage_http_error(request: Request, exc: HTTPException) -> JSONResponse
         capture.fields["error_summary"] = clean(f"HTTP {exc.status_code}：{detail}", 4096)
         if exc.status_code == 499:
             capture.fields["outcome"] = "cancelled"
+    if (isinstance(exc.detail, dict) and isinstance(exc.detail.get("code"), str)
+            and isinstance(exc.detail.get("message"), str)):
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": exc.detail, "detail": exc.detail},
+            headers=exc.headers,
+        )
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=exc.headers)
 
 
@@ -1238,9 +1245,10 @@ def _virtual_context(request: Request) -> tuple:
 
 
 def _managed_task(payload: ResponsesRequest) -> str:
-    """Extract a new user task; tool continuations are resolved before this path."""
+    """Build bounded, text-only classifier context without changing the business input."""
     if isinstance(payload.input, str):
         text = payload.input
+        history = []
     else:
         last_user = next((index for index in range(len(payload.input) - 1, -1, -1)
                           if payload.input[index].get("role") == "user"), -1)
@@ -1249,11 +1257,53 @@ def _managed_task(payload: ResponsesRequest) -> str:
                for item in payload.input[last_user + 1:]):
             raise HTTPException(409, "自动优选未找到可关联的工具结果；请提供完整上下文或重新开始任务")
         text = extract_latest_user_text(payload.input)
+        history = []
+        for item in payload.input[:last_user]:
+            role = item.get("role")
+            if role not in ("user", "assistant") or item.get("type") not in (None, "message"):
+                continue
+            content = item.get("content", "")
+            if isinstance(content, str):
+                prior_text = content
+            elif isinstance(content, list):
+                prior_text = " ".join(
+                    part["text"] for part in content
+                    if isinstance(part, dict) and part.get("type") in ("input_text", "text")
+                    and isinstance(part.get("text"), str))
+            else:
+                continue
+            if prior_text.strip():
+                history.append({"role": role, "content": prior_text})
     if not text.strip() or len(text) > 20000:
         raise HTTPException(422, "自动路由需要 1 到 20000 字符的用户任务文本")
-    if text.strip().rstrip("。！! ").casefold() in {"继续", "继续吧", "按方案实施", "执行吧", "continue"}:
-        raise HTTPException(501, "自动路由的任务续接尚未支持；请提供完整新任务或直接指定模型")
-    return text
+    if not history and text.strip().rstrip("。！! ").casefold() in {
+        "继续", "继续吧", "按方案实施", "执行吧", "continue",
+    }:
+        raise HTTPException(409, {
+            "code": "missing_context",
+            "message": "这条续聊指令缺少此前的任务上下文；请让客户端发送相关对话历史，或补充完整任务。",
+        })
+
+    # Keep the latest complete user/assistant messages; never truncate the current request.
+    # The marker makes omitted older context explicit to the decision model.
+    context = []
+    omitted = False
+    for message in reversed(history):
+        candidate = [message, *context]
+        encoded = json.dumps({"history": candidate, "current_user_message": text},
+                             ensure_ascii=False, separators=(",", ":"))
+        if len(encoded) > 20000:
+            omitted = True
+            break
+        context = candidate
+    result = json.dumps({
+        "history": context,
+        "older_history_omitted": omitted,
+        "current_user_message": text,
+    }, ensure_ascii=False, separators=(",", ":"))
+    if len(result) > 20000:
+        raise HTTPException(422, "当前任务文本过长，无法在分类上下文限制内安全处理")
+    return result
 
 
 async def _managed_response(payload: ResponsesRequest, request: Request, context: tuple,

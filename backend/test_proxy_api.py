@@ -147,11 +147,13 @@ class BusinessApiTests(AccessApiFixture):
         for task in cases:
             with self.subTest(task=task):
                 result = await self.post(created["api_key"], {"model": "自动优选", "input": task})
-                self.assertEqual(result.status_code, 501 if isinstance(task, str) else 409, result.text)
+                self.assertEqual(result.status_code, 409, result.text)
+                if isinstance(task, str):
+                    self.assertEqual(result.json()["error"]["code"], "missing_context")
         self.assertEqual(self.calls, [])
         self.classify.assert_not_awaited()
 
-    async def test_latest_user_task_is_classified_without_system_or_tool_text(self):
+    async def test_latest_user_task_is_classified_with_safe_history_without_system_or_tool_text(self):
         created = await self.make_key(auto=True, policy="policy-alpha")
         result = await self.post(created["api_key"], {"model": "自动优选", "input": [
             {"role": "system", "content": "安全架构"}, {"role": "user", "content": "old task"},
@@ -160,7 +162,11 @@ class BusinessApiTests(AccessApiFixture):
         ]})
         self.assertEqual(result.status_code, 200, result.text)
         self.classify.assert_awaited_once()
-        self.assertEqual(self.classify.call_args.args[1].task, "检视此项工作的范围")
+        task = json.loads(self.classify.call_args.args[1].task)
+        self.assertEqual(task["current_user_message"], "检视此项工作的范围")
+        self.assertEqual(task["history"], [{"role": "user", "content": "old task"}])
+        self.assertFalse(task["older_history_omitted"])
+        self.assertNotIn("安全架构", self.classify.call_args.args[1].task)
         self.assertEqual(json.loads(self.calls[-1].content)["model"], "up-a-sol")
 
     async def test_policy_alias_cannot_collide_with_a_concrete_model(self):

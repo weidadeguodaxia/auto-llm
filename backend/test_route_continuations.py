@@ -85,6 +85,40 @@ class AutomaticContinuationTests(AccessApiFixture):
         self.assertEqual(sent[1]['reasoning'], {'effort': 'high'})
         self.assertTrue(all(r.url.host == 'alpha.example.test' for r in self.calls))
 
+    async def test_short_followup_is_classified_with_user_and_assistant_context(self):
+        await self.setup_auto()
+        history = [
+            {'role': 'system', 'content': 'must not be sent to the classifier'},
+            {'role': 'user', 'content': '为现有服务设计权限隔离改造'},
+            {'role': 'assistant', 'content': '方案：收紧授权边界，实施改造并运行回归测试。'},
+            {'role': 'tool', 'content': 'secret tool output must not be sent'},
+            {'role': 'user', 'content': '按方案实施'},
+        ]
+        with patch.object(self.proxy, 'transport', httpx.MockTransport(self.tool_upstream)):
+            result = await self.send_auto(history)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.classify.assert_awaited_once()
+        classification = self.classify.await_args.args[1]
+        task = json.loads(classification.task)
+        self.assertEqual(task['current_user_message'], '按方案实施')
+        self.assertEqual([item['role'] for item in task['history']], ['user', 'assistant'])
+        self.assertIn('权限隔离改造', task['history'][0]['content'])
+        self.assertIn('回归测试', task['history'][1]['content'])
+        self.assertNotIn('must not be sent', classification.task)
+        self.assertNotIn('secret tool output', classification.task)
+        sent = json.loads(self.calls[0].content)
+        self.assertEqual(sent['input'], history)
+
+    async def test_contextless_continue_returns_machine_readable_error_without_routing(self):
+        await self.setup_auto()
+        with patch.object(self.proxy, 'transport', httpx.MockTransport(self.tool_upstream)):
+            result = await self.send_auto('继续')
+        self.assertEqual(result.status_code, 409)
+        self.assertEqual(result.json()['error']['code'], 'missing_context')
+        self.assertIn('完整任务', result.json()['error']['message'])
+        self.classify.assert_not_awaited()
+        self.assertEqual(self.calls, [])
+
     async def test_unknown_other_key_changed_task_and_session_are_rejected_before_classification(self):
         await self.setup_auto()
         with patch.object(self.proxy, 'transport', httpx.MockTransport(self.tool_upstream)):
