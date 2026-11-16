@@ -29,6 +29,7 @@ from backend.decision_chain import run_decision_chain
 from backend.luna import LunaClassifier, load_settings as load_luna_settings
 from backend.config_store import ConfigStore, ConfigStoreError
 from backend.security import ADMIN_COOKIE, Security, load_security_settings
+from backend.version import __version__
 from backend.proxy import BusinessProxy, ProxyError, load_settings as load_proxy_settings
 from backend.observability import ObservationStore, load_settings as load_observation_settings
 from backend.classifier_store import ClassifierConnectionStore, ClassifierStoreError
@@ -335,7 +336,7 @@ async def lifespan(app: FastAPI):
             ACCESS_STORE = None
 
 
-app = FastAPI(title="Auto LLM — Routing Console", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="Auto LLM — Routing Console", version=__version__, lifespan=lifespan)
 
 
 @app.exception_handler(UnsupportedEffort)
