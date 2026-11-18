@@ -145,7 +145,7 @@ class QuotaStore:
         row = db.execute('SELECT plan_id FROM quota_assignments WHERE key_id=?', (_text(key_id, 'key_id'),)).fetchone()
         return row[0] if row else None
 
-    def assign(self, key_id, plan_id):
+    def assign(self, key_id, plan_id, *, actor=None):
         with self._transaction(write=True) as db:
             before = self._assignment(db, key_id)
             if plan_id is None:
@@ -154,7 +154,7 @@ class QuotaStore:
                 self._plan(db, plan_id)
                 db.execute('INSERT INTO quota_assignments VALUES(?,?) ON CONFLICT(key_id) DO UPDATE SET '
                            'plan_id=excluded.plan_id', (key_id, plan_id))
-            _audit(db, key_id, 'assign', before=before, after=plan_id)
+            _audit(db, key_id, 'assign', actor=actor, before=before, after=plan_id)
 
     def _snapshot(self, db, key_id, now, *, include_plan=False):
         assigned = self._assignment(db, key_id)

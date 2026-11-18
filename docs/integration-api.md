@@ -2,21 +2,31 @@
 
 仅在 managed 模式提供。管理员登录后打开 **API 设置 → 专用 API Token**，点击「生成 Token」。明文只随生成响应返回一次；服务端只保存校验摘要，刷新页面无法找回。轮换会替换唯一有效的 Token，撤销后没有有效 Token；两者即时生效，无需重启（不撤回已通过鉴权的请求）。
 
-所有集成接口使用 `Authorization: Bearer <专用 API Token>`。它能读取所有虚拟 Key 的元数据和统计、重置全部 Key 的额度，请只发给可信的集成方。它不能调用模型、管理 Key 或访问管理接口；管理员 Cookie、虚拟 Key 和上游 Key 也不能替代它。
+所有集成接口使用 `Authorization: Bearer <专用 API Token>`。默认权限包括读取所有虚拟 Key 的元数据和统计、查询套餐、重置额度。要发放或更新虚拟凭证，管理员须在「API 设置」勾选「允许新 Token 创建和更新虚拟凭证」并生成或轮换 Token。原有 Token 不会因升级而获得写凭证权限；轮换会使旧 Token 失效。此权限能创建可产生上游费用的业务 Key，并可修改其他凭证的授权和套餐，只授予可信系统。专用 Token 本身不能调用模型或访问管理员接口。
 
 使用 HTTPS，将专用 Token 存入集成服务自己的密钥管理系统。虚拟 Key 作为查询条件时放在 JSON 请求体，不要放在 URL、重置原因或日志里。反向代理和调用方不要记录认证头、请求体或发放 Token 的响应。
 
-下表的路径均以 `/api/integration` 为前缀。POST 请求使用 `Content-Type: application/json`。
+下表的路径均以 `/api/integration` 为前缀。POST、PATCH 请求使用 `Content-Type: application/json`。
 
 | 方法和路径 | JSON 请求体 | 返回 |
 | --- | --- | --- |
 | `GET /virtual-keys` | 无 | `virtual_keys`：`id`、`name`、`enabled`、`created_at`，包括已停用 Key；不返回明文或摘要 |
+| `POST /virtual-keys` | 必填 `name` 和非空 `provider_ids`；可加下文列出的授权字段。需凭证管理权限 | `201`：`virtual_key` 元数据及 `api_key`（仅此次返回新签发的完整 Key） |
+| `GET /plans` | 无 | `currency`、`default_plan_id`、`plans`：每项含 `id`、`name`、`limit_5h_usd`、`limit_7d_usd`，金额为十进制字符串 |
+| `PATCH /virtual-keys/{key_id}` | 凭证字段，或单独的 `{"plan_id":"套餐 ID"}`。需凭证管理权限 | `200`：`virtual_key`；修改套餐时另含 `plan_id`、`effective_plan_id`。不会轮换或返回 API Key |
 | `POST /usage` | 单个选择字段；可加 `start`、`end` | `virtual_key`、实际时间范围、`stats`、`retention_days` |
 | `POST /quota` | 单个选择字段 | `virtual_key`、`enabled`、`currency`、`plan_id`、`effective_plan_id`、`effective_plan`、`windows`、待核账及在途数量 |
 | `POST /quota/reset` | 单个选择字段；`period`、`reason`、`confirm: true` | `key_id`、`period`、`count: 1` |
 | `POST /quota/reset-all` | `plan_id`、`reason`、`confirm: true` | `count`：被重置的 Key 数 |
 
-**选择字段三选一**：`{"key_name":"业务一"}`、`{"api_key":"<虚拟 API Key>"}` 或 `{"key_id":"<列表中的 ID>"}`。名称精确匹配、区分大小写；同名时返回 `409`，请改用 `key_id` 或 `api_key`。已停用的 Key 仍可查到历史和额度，但不能用于模型调用。
+**`/usage`、`/quota` 和 `/quota/reset` 的选择字段三选一**：`{"key_name":"业务一"}`、`{"api_key":"<虚拟 API Key>"}` 或 `{"key_id":"<列表中的 ID>"}`。名称精确匹配、区分大小写；同名时返回 `409`，请改用 `key_id` 或 `api_key`。已停用的 Key 仍可查到历史和额度，但不能用于模型调用。
+
+### 发放凭证并指定套餐
+
+1. `GET /plans` 获取可选套餐。**创建时默认跟随默认套餐**。如需指定套餐，可以先创建停用的凭证：`POST /virtual-keys`，例如 `{"name":"张三","provider_ids":["provider-a"],"enabled":false}`。服务商、映射及策略 ID 由管理员从已有配置提供；不会自动授权全部服务商。
+2. 从 `201` 响应中取得 `virtual_key.id` 和 `api_key`。将明文只交给目标用户或密钥管理系统，不要记录创建响应。集成接口不能重新读取既有 Key 的明文。创建不是幂等操作；超时后不要自动重发，先核对凭证列表。
+3. `PATCH /virtual-keys/{key_id}`，传 `{"plan_id":"从套餐列表获取的 ID"}`；传 `{"plan_id":null}` 恢复跟随默认套餐。换套餐不清零已用额度、不重开周期。
+4. 用同一 `PATCH` 传 `{"enabled":true}`，成功后再向用户交付 Key。也可更新 `name`、`provider_ids`、`model_ids`、`auto_enabled`、`policy_id`；省略的字段沿用原值，列表整体替换。启用自动优选要绑定有效策略，切换模式沿用管理界面的授权规则。套餐与凭证配置分库存放，**不要在同一 PATCH 中混传**，否则返回 `422` 且不执行。路径只放列表中的内部 `id`，不要放 Key 明文。
 
 - **使用统计**：`start`、`end` 是包含边界的 Unix 秒数，可带小数。`end` 默认当前时间，`start` 默认 `end` 前 24 小时。统计按内部 Key ID 聚合，改名不影响历史；包含总请求数、错误数、Token 数及估算费用 `cost_usd`，不返回请求明细。无已知用量或费用时相应字段可为 `null`。统计费用是估算值，不是额度扣费；已按保留策略清除的记录不计入。
 - **套餐额度**：`plan_id: null` 表示未单独分配，实际使用 `effective_plan`（默认套餐）。`windows` 返回 `5h`、`7d` 的已用、上限、剩余 USD（十进制字符串），以及 `expires_at`（Unix 秒数，未启动为 `null`）。`enabled: false` 表示未执行限额，仍可查看配置的套餐和窗口。
@@ -37,4 +47,4 @@ curl --fail-with-body --silent --show-error \
 JSON
 ```
 
-常见状态：`401` 无有效专用 Token，`404` Key／套餐不存在或未运行于受保护的管理模式，`409` 名称冲突，`422` 参数无效或未明确确认，`503` 存储暂不可用或服务正在升级。接口不回显认证凭据或无效请求体。
+常见状态：`401` 无有效专用 Token，`403` Token 缺少凭证管理权限，`404` Key／套餐不存在或未运行于受保护的管理模式，`409` 名称或修订冲突，`422` 参数、授权引用或确认无效，`503` 存储暂不可用或服务正在升级。接口不回显认证凭据或无效请求体。

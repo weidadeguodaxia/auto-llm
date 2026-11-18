@@ -65,6 +65,89 @@ class IntegrationApiTests(AccessApiFixture):
             self.assertEqual((await self.client.get(SETTINGS)).status_code, 409)
         self.assertEqual(self.calls, [])
 
+    async def test_provisioning_is_opt_in_and_does_not_expand_other_credentials(self):
+        regular = await self.issue()
+        key = await self.make_key(name="既有 Key")
+        endpoint = API + "/virtual-keys"
+        body = {"name": "新用户", "provider_ids": ["alpha"]}
+        for token, code in ((regular, 403), (key["api_key"], 401),
+                            (regular.replace("integration-", "integration-provision-"), 401)):
+            self.assertEqual((await self.client.post(endpoint, json=body, headers=auth(token))).status_code, code)
+            response = await self.client.patch(endpoint + "/" + key["virtual_key"]["id"],
+                                              json={"plan_id": None}, headers=auth(token))
+            self.assertEqual(response.status_code, code)
+        self.assertEqual((await self.client.get(API + "/plans", headers=auth(regular))).status_code, 200)
+        self.assertEqual((await self.client.get(API + "/plans")).status_code, 401)
+        self.assertEqual((await self.client.post(SETTINGS, json={"provision_keys": True})).status_code, 403)
+        self.assertEqual((await self.client.post(SETTINGS, headers=self.write_headers,
+                                                 json={"provision_keys": "false"})).status_code, 422)
+        self.assertEqual(len(self.access.snapshot()["virtual_keys"]), 1)
+
+    async def test_provision_list_plans_patch_and_keep_secret_and_spend(self):
+        await self.login()
+        token = (await self.client.post(SETTINGS, json={"provision_keys": True},
+                                        headers=self.write_headers)).json()["token"]
+        self.client.cookies.clear()
+        h = auth(token)
+        endpoint = API + "/virtual-keys"
+        quota = main._quota_store()
+        self.addCleanup(main._usage_store().close)
+        plan = quota.save_plan(None, "小组套餐", 12, 34)
+        plans = (await self.client.get(API + "/plans", headers=h)).json()
+        self.assertEqual(plans["default_plan_id"], "default")
+        self.assertIn(plan, plans["plans"])
+        for bad in ({}, {"name": "未授权", "provider_ids": ["missing"]},
+                    {"name": "缺少策略", "provider_ids": ["alpha"], "auto_enabled": True},
+                    {"name": "伪造", "provider_ids": ["alpha"], "api_key": token}):
+            resp = await self.client.post(endpoint, headers=h, json=bad)
+            self.assertEqual(resp.status_code, 422)
+            self.assertNotIn(token, resp.text)
+        self.assertEqual(self.access.snapshot()["virtual_keys"], [])
+
+        resp = await self.client.post(endpoint, headers=h, json={"name": "业务一", "provider_ids": ["alpha"],
+                                                                  "model_ids": ["sol-a"]})
+        self.assertEqual(resp.status_code, 201, resp.text)
+        self.assertEqual(resp.headers["cache-control"], "no-store")
+        key, raw = resp.json()["virtual_key"], resp.json()["api_key"]
+        self.assertEqual(self.access.authenticate(raw)["id"], key["id"])
+        self.assertNotIn(raw, self.access.path.read_text())
+        self.assertEqual((await self.models(raw)).status_code, 200)
+        self.assertEqual((await self.client.get("/api/access", headers=h)).status_code, 401)
+        self.assertEqual((await self.models(token)).status_code, 401)
+        self.assertEqual((await self.client.post(f'/api/virtual-keys/{key["id"]}/reveal', headers=h)).status_code, 401)
+        path = endpoint + "/" + key["id"]
+        quota.admit(key["id"], "previous")
+        quota.settle("previous", 2)
+        original = quota.status(key["id"])
+        self.assertEqual(original["plan_id"], None)
+        for bad, code in (({"plan_id": "missing"}, 404), ({"name": "不应写入", "plan_id": plan["id"]}, 422),
+                          ({"enabled": None}, 422), ({}, 422), ({"provider_ids": ["missing"]}, 422),
+                          ({"model_ids": ["missing"]}, 422)):
+            response = await self.client.patch(path, json=bad, headers=h)
+            self.assertEqual(response.status_code, code, response.text)
+        self.assertEqual(self.access.authenticate(raw)["name"], "业务一")
+        self.assertEqual(quota.status(key["id"]), original)
+        resp = await self.client.patch(path, json={"plan_id": plan["id"]}, headers=h)
+        self.assertEqual(resp.status_code, 200, resp.text)
+        self.assertEqual(resp.json()["effective_plan_id"], plan["id"])
+        self.assertNotIn(raw, resp.text)
+        status = quota.status(key["id"])
+        for period in ("5h", "7d"):
+            self.assertEqual(status["windows"][period]["used_usd"], "2")
+            self.assertEqual(status["windows"][period]["expires_at"], original["windows"][period]["expires_at"])
+        self.assertEqual(quota.audit(key["id"])[0]["actor"], "integration-api")
+        resp = await self.client.patch(path, json={"name": "新名称", "enabled": False}, headers=h)
+        self.assertEqual(resp.json()["virtual_key"]["name"], "新名称")
+        self.assertNotIn(raw, resp.text)
+        self.assertEqual((await self.models(raw)).status_code, 401)
+        resp = await self.client.patch(path, json={"plan_id": None}, headers=h)
+        self.assertEqual(resp.json()["effective_plan_id"], "default")
+        self.assertEqual((await self.client.patch(path, json={"enabled": True}, headers=h)).status_code, 200)
+        self.assertEqual(self.access.authenticate(raw)["provider_ids"], ["alpha"])
+        self.assertNotIn(raw, (await self.client.get(endpoint, headers=h)).text)
+        self.assertEqual((await self.client.patch(endpoint + "/missing", json={"plan_id": None}, headers=h)).status_code, 404)
+        self.assertEqual(self.calls, [])
+
     async def test_selectors_stats_and_quota_do_not_leak_secrets_or_other_keys(self):
         first = await self.make_key(name="统计")
         second = await self.make_key(name="另一个")

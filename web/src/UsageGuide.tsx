@@ -33,7 +33,7 @@ const sections = [
   },
   {
     title: "API 设置", href: "#integration", managed: true,
-    description: "生成、轮换或撤销外部集成专用 Token，用于查询虚拟 Key 列表、使用统计、套餐额度和重置额度。Token 明文仅在生成时显示，具有全局查询和额度重置权限，不能用于模型调用。",
+    description: "生成、轮换或撤销外部集成专用 Token，用于查询虚拟 Key、使用统计、套餐和重置额度。如果集成方还要发放凭证或修改套餐，请在生成或轮换前勾选凭证管理权限。",
   },
   {
     title: "系统更新", href: "#updates", managed: true,

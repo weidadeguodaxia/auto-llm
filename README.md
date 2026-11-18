@@ -54,7 +54,7 @@ export AUTO_LLM_MODE=managed
 
 运行记录提供安全的分类来源、结果、耗时和失败原因；使用统计按虚拟 Key 记录请求、用量和估算费用。参见 [运行记录](docs/observability.md)、[使用统计](docs/usage-statistics.md) 和 [容量与持久化](docs/capacity.md)。
 
-外部系统可在「API 设置」生成专用 Token，通过[虚拟 Key 集成 API](docs/integration-api.md)查询列表、使用统计和套餐额度，或重置额度；此 Token 不用于模型调用。
+管理员可在「API 设置」生成专用 Token。外部系统通过[虚拟 Key 集成 API](docs/integration-api.md)查询列表、使用统计和套餐额度，或重置额度；另行授予凭证管理权限后，还可创建虚拟 Key、更新凭证和更换套餐。
 
 2026-11-15 使用 Codex CLI 0.164.0 完成真实 Jev 四档定向选模及业务调用，也验证了自动优选的工具续轮；具体条件见 [可复跑实例](examples/codex-auto-selection/README.md) 和 [实测结果](examples/codex-auto-selection/RESULTS.md)。这些定向结果不代表所有上游、图片生成、故障回退或客户端场景均已验收。
 

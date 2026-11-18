@@ -7,6 +7,26 @@ from backend.access_runtime import permitted_models, validate_references
 from backend.access_store import AccessStoreError
 
 
+def access_validator(config, method, identity):
+    def validate(proposed):
+        validate_references(config, proposed)
+        if method not in {"create_key", "update_key"}:
+            return
+        key = (next(item for item in proposed["virtual_keys"] if item["id"] == identity)
+               if identity is not None else proposed["virtual_keys"][-1])
+        if not key["enabled"]:
+            return
+        ids = (next(policy.allowed_models for policy in config.policies if policy.id == key["policy_id"])
+               if key["auto_enabled"] else [])
+        if key["auto_enabled"] and not set(ids) <= permitted_models(config, proposed, key).keys():
+            raise HTTPException(422, "请先启用所选模型的服务商并配置 API Key，再启用虚拟 Key")
+        if not key["auto_enabled"] and not any(
+                item["enabled"] and item.get("api_key")
+                for item in proposed["providers"] if item["id"] in key["provider_ids"]):
+            raise HTTPException(422, "请先启用至少一个所选服务商并配置 API Key，再启用虚拟 Key")
+    return validate
+
+
 def build_router(application) -> APIRouter:
     router = APIRouter(dependencies=[Depends(application.require_managed_admin)])
 
@@ -14,25 +34,6 @@ def build_router(application) -> APIRouter:
         values = dict(data)
         expected = application._expected_revision(request, values.pop("expected_revision", None))
         return values, expected
-
-    def validator(config, method, identity):
-        def validate(proposed):
-            validate_references(config, proposed)
-            if method not in {"create_key", "update_key"}:
-                return
-            key = (next(item for item in proposed["virtual_keys"] if item["id"] == identity)
-                   if identity is not None else proposed["virtual_keys"][-1])
-            if not key["enabled"]:
-                return
-            ids = (next(policy.allowed_models for policy in config.policies if policy.id == key["policy_id"])
-                   if key["auto_enabled"] else [])
-            if key["auto_enabled"] and not set(ids) <= permitted_models(config, proposed, key).keys():
-                raise HTTPException(422, "请先启用所选模型的服务商并配置 API Key，再启用虚拟 Key")
-            if not key["auto_enabled"] and not any(
-                    item["enabled"] and item.get("api_key")
-                    for item in proposed["providers"] if item["id"] in key["provider_ids"]):
-                raise HTTPException(422, "请先启用至少一个所选服务商并配置 API Key，再启用虚拟 Key")
-        return validate
 
     def save(request, data, method, *, identity=None, field=None):
         values, expected = mutation(request, data)
@@ -46,7 +47,7 @@ def build_router(application) -> APIRouter:
                     args.append(values)
                 elif values:
                     raise HTTPException(422, "删除操作只接受修订条件")
-                result = operation(*args, expected_revision=expected, validate=validator(config, method, identity))
+                result = operation(*args, expected_revision=expected, validate=access_validator(config, method, identity))
                 output = {"revision": store.revision}
                 if method == "create_key":
                     output.update(virtual_key=result[0], api_key=result[1])

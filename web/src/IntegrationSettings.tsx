@@ -11,6 +11,7 @@ export default function IntegrationSettings() {
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
+  const [provisionKeys, setProvisionKeys] = useState(false);
 
   async function load() {
     setBusy(true);
@@ -32,7 +33,9 @@ export default function IntegrationSettings() {
     setError("");
     setCopied(false);
     try {
-      const { token, ...next } = await api<TokenStatus & { token?: string }>(endpoint, {}, method);
+      const { token, ...next } = await api<TokenStatus & { token?: string }>(
+        endpoint, method === "POST" ? { provision_keys: provisionKeys } : {}, method,
+      );
       setStatus(next);
       setToken(token ?? "");
     } catch (e) {
@@ -67,7 +70,7 @@ export default function IntegrationSettings() {
         <h2 id="integration-token-heading">专用 API Token</h2>
         <span role="status">{status ? (status.configured ? "已配置" : "未配置") : (busy ? "读取中…" : "状态未知")}</span>
       </div>
-      <p className="muted">可列出所有虚拟 API Key 的名称和状态、查询使用统计及套餐额度，并重置额度。不返回虚拟 Key 明文，也不能调用模型。</p>
+      <p className="muted">默认可查询凭证列表、使用统计和套餐，以及重置额度。要向用户发放凭证或修改其套餐，请在生成或轮换前勾选下方权限。</p>
       <p className="muted">请求前缀：<code>/api/integration</code>；认证头：<code>Authorization: Bearer &lt;Token&gt;</code>。</p>
       {status?.updated_at && <p className="muted">最近生成：{new Date(status.updated_at).toLocaleString("zh-CN", { hour12: false })}</p>}
       {token && <div className="integration-token-display">
@@ -79,6 +82,9 @@ export default function IntegrationSettings() {
         </div>
       </div>}
       {error && <p className="error" role="alert">{error}</p>}
+      <label className="checkbox-label"><input type="checkbox" checked={provisionKeys} disabled={busy}
+        onChange={(event) => setProvisionKeys(event.target.checked)} /> 允许新 Token 创建和更新虚拟凭证（包括更换套餐）</label>
+      <p className="muted">仅影响下一次生成或轮换。获得此权限的集成方可签发能够调用模型的 Key；只有创建响应会返回新 Key 的明文。</p>
       <div className="access-form-actions">
         {status?.configured && <button type="button" className="danger-button" disabled={busy} onClick={() => void change("DELETE")}>撤销 Token</button>}
         {status

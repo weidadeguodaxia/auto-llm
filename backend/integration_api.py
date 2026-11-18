@@ -1,4 +1,4 @@
-"""Managed integration API: separate bearer credential, no virtual Key disclosure."""
+"""Managed integration API. Only issuance returns a newly created virtual Key."""
 import hashlib
 import hmac
 import re
@@ -10,19 +10,23 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field, SecretStr, StrictBool, model_validator
 
+from backend.access_api import access_validator
+from backend.access_store import AccessStoreError
 from backend.config_store import ConfigStoreError
-from backend.quota_api import Input, errors
+from backend.quota import DEFAULT_PLAN_ID
+from backend.quota_api import Input, Selection, errors
 from backend.quota_pricing import enabled
 
 
 TOKEN_PREFIX = "allm-integration-"
-TOKEN_FORMAT = re.compile(TOKEN_PREFIX + r"[A-Za-z0-9_-]{43}")
+PROVISION_PREFIX = TOKEN_PREFIX + "provision-"
+TOKEN_FORMAT = re.compile(TOKEN_PREFIX + r"(?P<provision>provision-)?[A-Za-z0-9_-]{43}")
 UNIX_SECONDS = Annotated[float, Field(ge=0, le=253402300799, allow_inf_nan=False)]
 bearer = HTTPBearer(scheme_name="IntegrationToken", auto_error=False)
 
@@ -77,6 +81,24 @@ class ResetAll(ResetConfirmation):
     plan_id: str | None = Field(min_length=1, max_length=60)
 
 
+class TokenOptions(Input):
+    provision_keys: StrictBool = False
+
+
+class KeyFields(Input):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    provider_ids: list[str] | None = Field(default=None, min_length=1)
+    model_ids: list[str] | None = None
+    auto_enabled: StrictBool | None = None
+    policy_id: str | None = None
+    enabled: StrictBool | None = None
+
+
+class CreateKey(KeyFields):
+    name: str = Field(min_length=1, max_length=120)
+    provider_ids: list[str] = Field(min_length=1)
+
+
 def _identity(row):
     return {field: row[field] for field in ("id", "name", "enabled", "created_at")}
 
@@ -104,8 +126,9 @@ def build_router(main):
             return _status(main._store().integration_token())
 
     @router.post(settings_path, dependencies=admin)
-    def rotate_token():
-        token = TOKEN_PREFIX + secrets.token_urlsafe(32)
+    def rotate_token(payload: TokenOptions | None = None):
+        prefix = PROVISION_PREFIX if payload and payload.provision_keys else TOKEN_PREFIX
+        token = prefix + secrets.token_urlsafe(32)
         row = (hashlib.sha256(token.encode("ascii")).digest(), datetime.now(timezone.utc).isoformat())
         with token_errors():
             main._store().set_integration_token(row)
@@ -124,12 +147,20 @@ def build_router(main):
         if credentials is None or len(request.headers.getlist("authorization")) != 1:
             raise denied
         token = credentials.credentials
-        if not TOKEN_FORMAT.fullmatch(token):
+        match = TOKEN_FORMAT.fullmatch(token)
+        if not match:
             raise denied
         with token_errors():
             row = main._store().integration_token()
         if row is None or not hmac.compare_digest(row[0], hashlib.sha256(token.encode("ascii")).digest()):
             raise denied
+        # The prefix is covered by the stored digest, and legacy 43-character
+        # suffixes never gain provisioning rights on upgrade.
+        return match["provision"] is not None
+
+    def require_provision(allowed: bool = Depends(require_token)):
+        if not allowed:
+            raise HTTPException(403, "此集成 Token 未获授权创建或更新虚拟凭证")
 
     def select(payload: Selector):
         store = main._access_store()
@@ -150,11 +181,49 @@ def build_router(main):
 
     prefix = "/api/integration"
     external = [Depends(require_token)]
+    provisioning = [Depends(require_provision)]
 
     @router.get(prefix + "/virtual-keys", dependencies=external)
     def virtual_keys():
         with errors():
             return {"virtual_keys": [_identity(key) for key in main._access_store().snapshot()["virtual_keys"]]}
+
+    @router.get(prefix + "/plans", dependencies=external)
+    def plans():
+        with errors():
+            return {"currency": "USD", "default_plan_id": DEFAULT_PLAN_ID, "plans": main._quota_store().plans()}
+
+    def save_key(payload, key_id=None):
+        values = payload.model_dump(exclude_unset=True)
+        if not values or any(value is None and field != "policy_id" for field, value in values.items()):
+            raise HTTPException(422, "请提供有效的凭证修改字段")
+        with main._access_config_lock:
+            try:
+                store = main._access_store()
+                config, _ = main._config_snapshot()
+                if key_id is None:
+                    key, raw = store.create_key(values, store.revision, access_validator(config, "create_key", None))
+                    return {"virtual_key": _identity(key), "api_key": raw}
+                key = store.update_key(key_id, values, store.revision, access_validator(config, "update_key", key_id))
+                return {"virtual_key": _identity(key)}
+            except AccessStoreError as error:
+                raise main._access_failure(error) from None
+
+    @router.post(prefix + "/virtual-keys", dependencies=provisioning, status_code=201)
+    def create_key(payload: CreateKey):
+        return save_key(payload)
+
+    @router.patch(prefix + "/virtual-keys/{key_id}", dependencies=provisioning)
+    def update_key(key_id: Annotated[str, Path(pattern=r"^[a-z][a-z0-9_-]{0,59}$")], payload: Selection | KeyFields):
+        # Access metadata and quota live in separate stores. Accept one atomic
+        # mutation at a time, never a partially successful mixed patch.
+        if isinstance(payload, Selection):
+            with errors(), main._access_config_lock:
+                key = select(Selector(key_id=key_id))
+                main._quota_store().assign(key["id"], payload.plan_id, actor="integration-api")
+                return {"virtual_key": _identity(key), "plan_id": payload.plan_id,
+                        "effective_plan_id": payload.plan_id or DEFAULT_PLAN_ID}
+        return save_key(payload, key_id)
 
     @router.post(prefix + "/usage", dependencies=external)
     def usage(payload: Usage):
