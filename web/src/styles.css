@@ -1695,12 +1695,14 @@ html:has(.usage-page), .usage-page, .usage-page * { scrollbar-color: #55545c #1b
 .key-plan { display: grid; gap: 5px; min-width: 80px; max-width: 180px; overflow-wrap: anywhere; }
 .key-plan small, .key-quota-percent small { color: var(--muted); font-size: 12px; }
 .key-plan small.error { color: var(--negative); }
-.key-quota-percent { display: grid; gap: 5px; min-width: 108px; max-width: 190px; margin-left: auto; }
-.key-quota-percent > span:first-child { font-weight: 500; }
+.key-quota-percent { display: grid; gap: 5px; min-width: 160px; max-width: 190px; margin-left: auto; }
+.key-quota-heading { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 5px; }
+.key-quota-value { font-weight: 500; }
+.key-quota-countdown { padding: 2px 6px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 12%, var(--panel)); color: var(--muted); font-size: 11px; font-weight: 400; line-height: 1.35; white-space: nowrap; }
 .key-quota-percent small { overflow-wrap: anywhere; }
 .key-quota-meter { height: 4px; background: var(--line); display: block; border-radius: 2px; overflow: hidden; }
 .key-quota-meter > span { display: block; height: 100%; background: var(--accent); }
-.key-quota-percent.exhausted > span:first-child { color: var(--negative); }
+.key-quota-percent.exhausted .key-quota-value { color: var(--negative); }
 .key-quota-percent.exhausted .key-quota-meter > span { background: var(--negative); }
 .access-dialog { width: min(720px, calc(100% - 32px)); max-height: calc(100dvh - 48px); padding: 24px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: inherit; overflow-y: auto; box-shadow: 0 24px 80px #0006; }
 .access-dialog::backdrop { background: #0009; }

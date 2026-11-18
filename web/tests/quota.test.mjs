@@ -24,7 +24,7 @@ const key = { key_id: keyId, key_name: '甲', plan_id: null, effective_plan_id: 
 } };
 const initial = { plans: [plan], keys: [key, { ...key, key_id: 'key-b', key_name: '乙' }], rates: [], enabled: false, has_usable_rate: false,
   missing_models: ['candidate', 'unused'], required_missing_models: ['candidate'], official_prices: { synced_at: null, models: {} } };
-async function setup(t, { width = 1100, credentials = false } = {}) {
+async function setup(t, { width = 1100, credentials = false, clock } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 }, serviceWorkers: 'block' });
   page.setDefaultTimeout(4500);
   const errors = [], writes = [], reads = [], data = structuredClone(initial);
@@ -53,6 +53,7 @@ async function setup(t, { width = 1100, credentials = false } = {}) {
     if (req.method() === 'GET' && Object.hasOwn(fixtures, path)) return route.fulfill({ json: fixtures[path] });
     errors.push('unexpected API: ' + req.method() + ' ' + path); return route.fulfill({ status: 500, json: {} });
   });
+  if (clock) await page.clock.install({ time: new Date(clock) });
   await page.goto(origin + '/#keys');
   const btn = name => page.getByRole('button', { name, exact: true });
   const field = name => page.getByLabel(name, { exact: true });
@@ -251,9 +252,32 @@ test('凭证额度金额两位小数，重置时间按周期显示且不改变�
   assert.match(await first.locator('.key-quota-percent').first().getAttribute('title'), /0\.005/);
 });
 
+test('额度倒计时按各周期更新、恢复页面时重新计算并在到期后提示刷新', async t => {
+  const { page, data, btn } = await setup(t, { credentials: true, clock: '2026-01-01T00:00:00Z' });
+  const start = Date.parse('2026-01-01T00:00:00Z') / 1000;
+  data.keys[0].windows = { '5h': { used_usd: '1', limit_usd: '10', expires_at: start + 3661 },
+    '7d': { used_usd: '2', limit_usd: '50', expires_at: start + 169 * 3600 } };
+  data.keys[1].windows = { '5h': { used_usd: '0', limit_usd: '10', expires_at: null },
+    '7d': { used_usd: '0', limit_usd: '50', expires_at: start - 1 } };
+  await btn('刷新额度').click();
+  const first = page.getByRole('row').filter({ hasText: '开发凭证' });
+  const second = page.getByRole('row').filter({ hasText: '测试凭证' });
+  await first.getByText('距重置 1小时2分', { exact: true }).waitFor();
+  await first.getByText('距重置 169小时0分', { exact: true }).waitFor();
+  await second.getByText('已到期，待刷新', { exact: true }).waitFor();
+  assert.equal(await second.locator('.key-quota-countdown').count(), 1);
+  await page.clock.fastForward(2000);
+  await first.getByText('距重置 1小时1分', { exact: true }).waitFor();
+  await page.clock.fastForward(3660000);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await first.getByText('已到期，待刷新', { exact: true }).waitFor();
+  assert.equal(await first.getByText('10%', { exact: true }).count(), 1);
+  assert.equal(await first.locator('.key-quota-heading').first().locator('.key-quota-countdown').evaluate(el => el.nextElementSibling?.className), 'key-quota-value');
+});
+
 for (const width of [1440, 768, 390]) test(`客户端凭证额度列与浮窗布局 ${width}px`, async t => {
   const { page, data, btn } = await setup(t, { width, credentials: true });
-  data.keys[0].windows['5h'] = { used_usd: '6.25', limit_usd: '25', expires_at: null };
+  data.keys[0].windows['5h'] = { used_usd: '6.25', limit_usd: '25', expires_at: Math.floor(Date.now() / 1000) + 15000 };
   data.keys[1].plan_id = 'dev'; data.keys[1].effective_plan_id = 'dev';
   data.plans.push({ id: 'dev', name: '开发套餐', limit_5h_usd: '10', limit_7d_usd: '50' });
   data.keys[1].windows = { '5h': { used_usd: '12.5', limit_usd: '10', expires_at: null },

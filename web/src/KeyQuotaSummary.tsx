@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { KeyQuota, Plan, WindowUsage } from "./QuotaManagement";
 
 export type QuotaSummary = { enabled: boolean; plans: Plan[]; keys: KeyQuota[] };
@@ -28,13 +29,40 @@ function percentage(window: WindowUsage) {
     width: Number(tenths > 1000n ? 1000n : tenths) / 10, exceeded: used >= limit };
 }
 
+function ResetCountdown({ expiresAt }: { expiresAt: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const update = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      const current = Date.now();
+      setNow(current);
+      const remaining = expiresAt * 1000 - current;
+      if (remaining > 0 && document.visibilityState !== "hidden") {
+        timer = setTimeout(update, (remaining % 60000 || 60000) + 10);
+      }
+    };
+    update();
+    document.addEventListener("visibilitychange", update);
+    return () => { if (timer !== undefined) clearTimeout(timer); document.removeEventListener("visibilitychange", update); };
+  }, [expiresAt]);
+  if (!Number.isFinite(expiresAt) || Number.isNaN(new Date(expiresAt * 1000).getTime())) return null;
+  const remaining = expiresAt * 1000 - now;
+  if (remaining <= 0) return <span className="key-quota-countdown">已到期，待刷新</span>;
+  const minutes = Math.ceil(remaining / 60000);
+  return <span className="key-quota-countdown">距重置 {Math.floor(minutes / 60)}小时{minutes % 60}分</span>;
+}
+
 export function QuotaPercent({ window, period, loading }: { window?: WindowUsage; period: string; loading: boolean }) {
   if (!window) return <span className="muted">{loading ? "读取中…" : "—"}</span>;
   const value = window.limit_usd === null ? null : percentage(window);
   const detail = `${money(window.used_usd)} / ${window.limit_usd === null ? "不限额" : money(window.limit_usd)}`;
   const exact = `已用 $${window.used_usd} / ${window.limit_usd === null ? "不限额" : `$${window.limit_usd}`}`;
   return <div className={`key-quota-percent${value?.exceeded ? " exhausted" : ""}`} title={exact}>
-    <span aria-label={`${period}已用 ${value?.label ?? (window.limit_usd === null ? "不限额" : "—")}`}>{value?.label ?? (window.limit_usd === null ? "不限额" : "—")}</span>
+    <div className="key-quota-heading">
+      {window.expires_at !== null && <ResetCountdown expiresAt={window.expires_at} />}
+      <span className="key-quota-value" aria-label={`${period}已用 ${value?.label ?? (window.limit_usd === null ? "不限额" : "—")}`}>{value?.label ?? (window.limit_usd === null ? "不限额" : "—")}</span>
+    </div>
     {value && <span className="key-quota-meter" aria-hidden="true"><span style={{ width: `${value.width}%` }} /></span>}
     <small>{detail}</small>
     <small>{resetTime(window.expires_at)}</small>
