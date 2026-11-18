@@ -275,6 +275,48 @@ test('额度倒计时按各周期更新、恢复页面时重新计算并在到�
   assert.equal(await first.locator('.key-quota-heading').first().locator('.key-quota-countdown').evaluate(el => el.nextElementSibling?.className), 'key-quota-value');
 });
 
+test('额度到期自动刷新，后台错过后恢复页面补刷新且不重复请求', async t => {
+  const { page, data, reads, btn, handlers } = await setup(t, { credentials: true, clock: '2026-01-01T00:00:00Z' });
+  const now = Date.parse('2026-01-01T00:00:00Z') / 1000;
+  const first = page.getByRole('row').filter({ hasText: '开发凭证' });
+  data.keys[0].windows['5h'] = { used_usd: '1', limit_usd: '10', expires_at: now + 60 };
+  handlers.set('GET /api/quota', route => route.fulfill({ json: data }));
+  await btn('刷新额度').click();
+  const baseline = reads.filter(path => path === '/api/quota').length;
+  const automaticRefresh = page.waitForResponse(response =>
+    response.url() === 'http://offline.invalid/api/quota' && response.request().method() === 'GET' &&
+    reads.filter(path => path === '/api/quota').length > baseline);
+  await page.clock.fastForward(61000);
+  await automaticRefresh;
+  assert.equal(reads.filter(path => path === '/api/quota').length, baseline + 1);
+  assert.equal(await first.getByText('已到期，待刷新', { exact: true }).count(), 1);
+  data.keys[0].windows['5h'] = { used_usd: '0', limit_usd: '10', expires_at: null };
+  await page.clock.runFor(65000);
+  assert.equal(reads.filter(path => path === '/api/quota').length, baseline + 1);
+
+  data.keys[0].windows['5h'] = { used_usd: '2', limit_usd: '10', expires_at: now + 180 };
+  const refreshWithNextCycle = page.waitForResponse(response =>
+    response.url() === 'http://offline.invalid/api/quota' && response.request().method() === 'GET' &&
+    reads.filter(path => path === '/api/quota').length > baseline + 1);
+  await btn('刷新额度').click();
+  await refreshWithNextCycle;
+  const nextBaseline = reads.filter(path => path === '/api/quota').length;
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+  });
+  await page.clock.fastForward(181000);
+  assert.equal(reads.filter(path => path === '/api/quota').length, nextBaseline);
+  const resumedRefresh = page.waitForResponse(response =>
+    response.url() === 'http://offline.invalid/api/quota' && response.request().method() === 'GET' &&
+    reads.filter(path => path === '/api/quota').length > nextBaseline);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await resumedRefresh;
+  assert.equal(reads.filter(path => path === '/api/quota').length, nextBaseline + 1);
+});
+
 for (const width of [1440, 768, 390]) test(`客户端凭证额度列与浮窗布局 ${width}px`, async t => {
   const { page, data, btn } = await setup(t, { width, credentials: true });
   data.keys[0].windows['5h'] = { used_usd: '6.25', limit_usd: '25', expires_at: Math.floor(Date.now() / 1000) + 15000 };

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Eye, Loader2, Pencil, Plus, Power, RotateCcw, Terminal, Trash2, X } from "lucide-react";
 import { api, ApiError, modelLabel, type AccessSnapshot, type Config, type Model, type Provider, type VirtualKey } from "./types";
 import AccessDialog from "./AccessDialog";
@@ -81,6 +81,7 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
   const [quotaLoading, setQuotaLoading] = useState(view === "keys");
   const [quotaRevision, setQuotaRevision] = useState(0);
   const [quotaReadAt, setQuotaReadAt] = useState<Date | null>(null);
+  const lastAutoQuotaRefresh = useRef<number | null>(null);
   useEffect(() => {
     if (view !== "keys") return;
     let current = true;
@@ -91,6 +92,43 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
       .finally(() => { if (current) setQuotaLoading(false); });
     return () => { current = false; };
   }, [view, quotaRevision]);
+  useEffect(() => {
+    if (view !== "keys" || !quota) return;
+    const expiries = quota.keys.flatMap(key => Object.values(key.windows)
+      .map(window => window.expires_at)
+      .filter((expiry): expiry is number => expiry !== null && Number.isFinite(expiry)));
+    if (!expiries.length) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refreshIfExpired = () => {
+      if (document.visibilityState === "hidden") return false;
+      const now = Date.now() / 1000;
+      const expired = expiries.filter(expiry => expiry <= now);
+      if (!expired.length) return false;
+      const latestExpired = Math.max(...expired);
+      if (lastAutoQuotaRefresh.current !== null && latestExpired <= lastAutoQuotaRefresh.current) return false;
+      lastAutoQuotaRefresh.current = latestExpired;
+      setQuotaRevision(revision => revision + 1);
+      return true;
+    };
+    const nextExpiry = expiries
+      .filter(expiry => expiry > Date.now() / 1000 &&
+        (lastAutoQuotaRefresh.current === null || expiry > lastAutoQuotaRefresh.current))
+      .sort((a, b) => a - b)[0];
+    if (nextExpiry !== undefined && document.visibilityState !== "hidden") {
+      timer = setTimeout(refreshIfExpired, Math.max(0, nextExpiry * 1000 - Date.now()) + 20);
+    }
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "hidden" && !refreshIfExpired() && nextExpiry !== undefined) {
+        if (timer !== undefined) clearTimeout(timer);
+        timer = setTimeout(refreshIfExpired, Math.max(0, nextExpiry * 1000 - Date.now()) + 20);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [quota, view]);
   const [quotaKey, setQuotaKey] = useState<VirtualKey | null>(null);
   const [quotaBusy, setQuotaBusy] = useState(false);
   const [quotaActionError, setQuotaActionError] = useState("");
