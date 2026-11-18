@@ -276,7 +276,7 @@ class MigrationTests(unittest.TestCase):
         db = self.legacy("usage")
         self.seed_usage(db)
         result = m.migrate_database("usage", self.paths["usage"])
-        self.assertEqual((result.adopted, result.applied), ((1,), (2,)))
+        self.assertEqual((result.adopted, result.applied), ((1,), (2, 3)))
         store = UsageStore(self.paths["usage"])
         self.addCleanup(store.close)
         self.assertEqual(store.prices(), {"synthetic": True})
@@ -305,9 +305,36 @@ class MigrationTests(unittest.TestCase):
         db.execute("DELETE FROM requests")
         before = db.execute("SELECT * FROM usage_hourly ORDER BY hour").fetchall()
         result = m.migrate_database("usage", self.paths["usage"])
-        self.assertEqual((result.adopted, result.applied), ((1, 2), ()))
+        self.assertEqual((result.adopted, result.applied), ((1, 2), (3,)))
         self.assertEqual(db.execute("SELECT * FROM usage_hourly ORDER BY hour").fetchall(), before)
         self.assertEqual(db.execute("SELECT SUM(total) FROM usage_hourly").fetchone()[0], 12)
+
+    def test_tracked_usage_v2_appends_quota_once_without_touching_statistics(self):
+        db = self.connect('usage', factory=FailOnce)
+        with patch.dict(m.MIGRATIONS, {'usage': m.MIGRATIONS['usage'][:2]}):
+            m.migrate_connection(db, 'usage', create=True)
+        self.seed_usage(db)
+        usage_rollup.rebuild(db)
+        before = [db.execute('SELECT * FROM ' + t).fetchall() for t in ('requests', 'usage_hourly', 'prices')]
+        history = self.rows(db)
+        db.fail_history_version = 3
+        with self.assertRaises(m.MigrationError):
+            m.migrate_connection(db, 'usage')
+        self.assertFalse(db.execute("SELECT 1 FROM sqlite_schema WHERE name LIKE 'quota_%'").fetchall())
+        self.assertEqual(self.rows(db), history)
+        self.assertEqual(m.migrate_connection(db, 'usage').applied, (3,))
+        self.assertEqual(self.rows(db)[:2], history)
+        self.assertEqual([db.execute('SELECT * FROM ' + t).fetchall() for t in ('requests', 'usage_hourly', 'prices')], before)
+        for table, names in [('quota_settings', ['id', 'enabled']), ('quota_rates', ['model', 'document'])]:
+            self.assertEqual([r[1] for r in db.execute('PRAGMA table_info(' + table + ')')], names)
+            self.assertIsNone(db.execute('SELECT * FROM ' + table).fetchone())
+        for row in ((2, 1), (1, 2), (1, None)):
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute('INSERT INTO quota_settings VALUES(?,?)', row)
+        self.assertIsNone(db.execute('SELECT * FROM quota_requests').fetchone())
+        db.execute("UPDATE quota_plans SET limit_5h_usd='1' WHERE id='default'")
+        self.assertEqual(m.migrate_connection(db, 'usage').applied, ())
+        self.assertEqual(db.execute("SELECT limit_5h_usd FROM quota_plans").fetchall(), [('1',)])
 
     def test_partial_or_newer_legacy_aggregate_schema_is_not_silently_repaired(self):
         db = self.legacy("usage", 2)

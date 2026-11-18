@@ -57,12 +57,15 @@ def build_usage_router(main):
         async with sync_lock:
             try:
                 async with asyncio.timeout(25):
-                    document = await fetch_prices()
-                await anyio.to_thread.run_sync(main._usage_store().save_prices, document)
-                return {"prices": document}
+                    document = await fetch_prices(require_full_page=True)
             except Exception:
-                # Keep the last good transaction and do not reflect network bodies.
+                # A network/schema failure never reaches the snapshot transaction.
                 raise HTTPException(502, "同步官方价格失败，已保留上次价格；请稍后重试") from None
+            try:
+                await anyio.to_thread.run_sync(lambda: main._usage_store().save_prices(document))
+            except (OSError, sqlite3.Error):
+                raise HTTPException(503, "价格存储暂不可用") from None
+            return {"prices": document}
 
     @router.delete("")
     def clear_usage(payload: ClearUsage):

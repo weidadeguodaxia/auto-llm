@@ -39,6 +39,8 @@ from backend.key_vault import KeyVault
 from backend.access_runtime import AUTOMATIC_MODEL, catalog as virtual_catalog
 from backend.access_runtime import permitted_targets, public_model_id, resolve_direct_target, validate_references
 from backend.usage import UsageStore, UsageMiddleware, clean
+from backend.quota import QuotaStore
+from backend.quota_runtime import RequestQuota
 from backend.model_catalog import ModelCatalog, UnsupportedEffort
 from backend.route_continuations import PersistentContinuationRoutes, ContinuationRoutes, RouteBinding, RouteCapture, digest, turn_context, connection_digest
 
@@ -302,6 +304,8 @@ async def lifespan(app: FastAPI):
                 continuation_path, ttl=integer_setting("AUTO_LLM_CONTINUATION_TTL_SECONDS", 21600)))
             CONTINUATIONS = owned_continuations
             owned_usage = await anyio.to_thread.run_sync(_usage_store)
+            # Single-worker lifespan barrier: no new admission can race recovery.
+            await anyio.to_thread.run_sync(lambda: _quota_store().recover())
             async def maintain():
                 while True:
                     await asyncio.sleep(60)
@@ -328,6 +332,7 @@ async def lifespan(app: FastAPI):
         if owned_usage is not None:
             await anyio.to_thread.run_sync(owned_usage.close)
             _cached_usage_store.cache_clear()
+            _cached_quota_store.cache_clear()
         await PROXY.aclose()
         await LUNA_CLASSIFIER.aclose()
         await close_jev_transport()
@@ -1323,6 +1328,9 @@ def _managed_task(payload: ResponsesRequest) -> str:
 async def _managed_response(payload: ResponsesRequest, request: Request, context: tuple,
                             observation: RouteObservation | None = None) -> Response:
     config, revision, snapshot, key = context
+    capture = getattr(request.state, "usage_capture", None)
+    quota = await anyio.to_thread.run_sync(RequestQuota.check, _usage_store, _quota_store, key["id"],
+                                          capture.fields["id"] if capture is not None else None)
     if observation is not None:
         observation.bind(config, revision)
         observation.fields.update(virtual_key_id=key["id"], access_revision=snapshot["revision"])
@@ -1421,15 +1429,27 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
     body = payload.model_dump(exclude_unset=True, exclude={"policy", "allowed_models"})
     body["model"] = route["upstream_model"]
     _model_catalog().validate_effort(body, [body["model"]])
-    capture = getattr(request.state, "usage_capture", None)
     if capture is not None:
         capture.fields.update(upstream_model=clean(body["model"]), provider_name=clean(provider["name"], 120))
-    if payload.stream:
-        upstream = await proxy.open_stream(base_url, api_key, body, payload.model)
-        upstream._decoder.usage_capture = capture
-        upstream._decoder.route_capture = route_capture
-        return ManagedStreamingResponse(upstream, observation)
-    result = await proxy.create_response(base_url, api_key, body, payload.model)
+    upstream = None
+    handed_off = False
+    try:
+        if payload.stream:
+            upstream = await proxy.open_stream(base_url, api_key, body, payload.model, quota=quota)
+            upstream._decoder.usage_capture = capture
+            upstream._decoder.route_capture = route_capture
+            response = ManagedStreamingResponse(upstream, observation)
+            handed_off = True
+            return response
+        result = await proxy.create_response(base_url, api_key, body, payload.model, quota=quota)
+    finally:
+        if not handed_off:
+            try:
+                if upstream is not None:
+                    await upstream.aclose()
+            finally:
+                if quota is not None:
+                    await quota.finish()
     if capture is not None:
         capture.event(result.body)
     if route_capture is not None:
@@ -1509,6 +1529,15 @@ def _usage_store() -> UsageStore:
     return _cached_usage_store(str(os.environ.get("AUTO_LLM_USAGE_DB") or _access_store_path().parent / "usage.sqlite3"))
 
 
+@lru_cache(maxsize=16)
+def _cached_quota_store(path: Path) -> QuotaStore:
+    return QuotaStore(path)
+
+
+def _quota_store() -> QuotaStore:
+    return _cached_quota_store(_usage_store().path)
+
+
 def _usage_identity(scope):
     if SECURITY.settings.mode != "managed":
         return None
@@ -1519,6 +1548,9 @@ def _usage_identity(scope):
     except (AccessStoreError, HTTPException):
         return None
 
+
+from backend.quota_api import build_router as build_quota_router
+app.include_router(build_quota_router(sys.modules[__name__]))
 
 from backend.usage_api import build_usage_router
 app.include_router(build_usage_router(sys.modules[__name__]))

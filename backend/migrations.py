@@ -135,6 +135,27 @@ CONTINUATION_SCHEMA = (
     "kind TEXT, binding TEXT, expires_at REAL NOT NULL, PRIMARY KEY(scope,call_hash)) WITHOUT ROWID",
     "CREATE INDEX route_expiry ON route_bindings(expires_at)",
 )
+# Frozen usage v3. Money is stored as canonical decimal USD, never SQLite REAL.
+QUOTA_SCHEMA = (
+    "CREATE TABLE quota_settings(id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))",
+    "CREATE TABLE quota_rates(model TEXT PRIMARY KEY, document TEXT NOT NULL)",
+    "CREATE TABLE quota_plans(id TEXT PRIMARY KEY, name TEXT NOT NULL, limit_5h_usd TEXT NOT NULL CHECK(CAST(limit_5h_usd AS NUMERIC)>0), "
+    "limit_7d_usd TEXT NOT NULL CHECK(CAST(limit_7d_usd AS NUMERIC)>0))",
+    "CREATE TABLE quota_assignments(key_id TEXT PRIMARY KEY, plan_id TEXT NOT NULL REFERENCES quota_plans(id))",
+    "CREATE INDEX quota_assigned_plan ON quota_assignments(plan_id)",
+    "CREATE TABLE quota_windows(id INTEGER PRIMARY KEY, key_id TEXT NOT NULL, period TEXT NOT NULL CHECK(period IN ('5h','7d')), "
+    "expires_at INTEGER NOT NULL, used_usd TEXT NOT NULL, active INTEGER NOT NULL CHECK(active IN (0,1)))",
+    "CREATE UNIQUE INDEX quota_active_window ON quota_windows(key_id,period) WHERE active=1",
+    "CREATE TABLE quota_requests(request_id TEXT PRIMARY KEY, key_id TEXT NOT NULL, created_at INTEGER NOT NULL, "
+    "window_5h INTEGER NOT NULL REFERENCES quota_windows(id), window_7d INTEGER NOT NULL REFERENCES quota_windows(id), "
+    "state TEXT NOT NULL CHECK(state IN ('inflight','pending','settled')), amount_usd TEXT, "
+    "CHECK((state='settled') = (amount_usd IS NOT NULL)))",
+    "CREATE INDEX quota_pending ON quota_requests(key_id,created_at,request_id) WHERE state='pending'",
+    "CREATE INDEX quota_inflight ON quota_requests(request_id) WHERE state='inflight'",
+    "CREATE TABLE quota_audit(id INTEGER PRIMARY KEY, key_id TEXT, action TEXT NOT NULL, created_at INTEGER NOT NULL, "
+    "reason TEXT, actor TEXT, document TEXT NOT NULL)",
+    "CREATE INDEX quota_key_audit ON quota_audit(key_id,id DESC)",
+)
 MIGRATIONS = {
     "config": (Migration(1, "configuration_revisions",
                          (*CONFIG_SCHEMA, "INSERT INTO state VALUES (1,NULL)"), CONFIG_SCHEMA),),
@@ -145,6 +166,9 @@ MIGRATIONS = {
         Migration(2, "hourly_aggregates",
                   (*ROLLUP_SCHEMA, ROLLUP_BACKFILL, "INSERT INTO usage_aggregate_state VALUES (1,1)"),
                   (*USAGE_SCHEMA, *ROLLUP_SCHEMA)),
+        Migration(3, "quota_ledger",
+                  (*QUOTA_SCHEMA, "INSERT INTO quota_plans VALUES ('default','默认套餐','25','100')"),
+                  (*USAGE_SCHEMA, *ROLLUP_SCHEMA, *QUOTA_SCHEMA)),
     ),
     "continuations": (Migration(1, "route_ownership", CONTINUATION_SCHEMA, CONTINUATION_SCHEMA),),
 }
@@ -210,6 +234,8 @@ def _validate_data(db, kind, version):
             raise MigrationError("invalid_schema")
     elif kind == "usage" and version >= 2:
         if [tuple(r) for r in db.execute("SELECT id,version FROM usage_aggregate_state")] != [(1, 1)]:
+            raise MigrationError("invalid_schema")
+        if version >= 3 and not db.execute("SELECT 1 FROM quota_plans WHERE id='default'").fetchone():
             raise MigrationError("invalid_schema")
 
 

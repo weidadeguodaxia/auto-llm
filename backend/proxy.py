@@ -24,6 +24,7 @@ _MESSAGES = {
     "invalid_credentials": "客户端业务 Bearer Key 格式无效",
     "busy": "业务请求排队已满或等待超时，请稍后重试",
     "continuation_storage": "工具续轮归属保存或读取失败，请稍后重试",
+    "quota_unavailable": "额度结算暂不可用",
     "timeout": "业务上游请求超时",
     "network": "无法连接业务上游",
     "tls_certificate": "业务上游 TLS 证书校验失败，请检查操作系统信任链",
@@ -168,6 +169,52 @@ def _invalid_constant(_: str) -> None:
     raise ValueError("non-finite JSON number")
 
 
+async def _account_rejection(response, quota):
+    # These are pre-execution credential/payment/rate gates. Do not infer zero
+    # from arbitrary 4xx/5xx or discard contrary evidence in an error envelope.
+    if quota is None or response.status_code not in {401, 402, 403, 429}:
+        return
+    limit = 64 * 1024
+    data = bytearray()
+    async for part in response.aiter_bytes():
+        if len(part) + len(data) > limit:
+            return
+        data.extend(part)
+    media = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if media == "text/event-stream":
+        return  # A purported refusal carrying a business event stream is ambiguous.
+    if data.strip() and (data.lstrip().startswith((b"{", b"[")) or "json" in media):
+        try:
+            envelope = json.loads(data, object_pairs_hook=_unique_object)
+        except (ValueError, UnicodeError, RecursionError):
+            return
+        if not isinstance(envelope, dict):
+            return
+        parts = [envelope]
+        while parts:
+            part = parts.pop()
+            if isinstance(part, dict):
+                if "usage" in part or "output" in part or "response" in part:
+                    return
+                parts.extend(part.values())
+            elif isinstance(part, list):
+                parts.extend(part)
+    quota.rejected()
+
+
+async def _send(client, request, payload, quota, *, stream=False):
+    if quota is not None:
+        await quota.admit(payload)
+    try:
+        response = await client.send(request, stream=stream)
+    except (httpx.PoolTimeout, httpx.ConnectTimeout, httpx.ConnectError, httpx.InvalidURL):
+        # No connection on which this request could have been executed.
+        if quota is not None:
+            quota.rejected()
+        raise
+    return response
+
+
 class BusinessProxy:
     """No shared auth headers, cookies, retries, or cross-key model cache."""
 
@@ -234,15 +281,17 @@ class BusinessProxy:
             raise ProxyError(401, "invalid_credentials")
 
     async def _request(self, method: str, base_url: str, api_key: str,
-                       path: str, payload: dict | None = None) -> tuple[dict, int, dict[str, str]]:
+                       path: str, payload: dict | None = None, *, quota=None) -> tuple[dict, int, dict[str, str]]:
         self._validate_request(base_url, api_key)
         await self._admit()
         try:
             try:
                 async with asyncio.timeout(self.settings.timeout_seconds):
                     async with self._client() as client:
-                        response = await client.request(method, base_url + path,
+                        request = client.build_request(method, base_url + path,
                             headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"}, json=payload)
+                        response = await _send(client, request, payload, quota)
+                        await _account_rejection(response, quota)
             except (TimeoutError, httpx.TimeoutException):
                 raise ProxyError(504, "timeout") from None
             except TLSConfigurationError:
@@ -288,18 +337,20 @@ class BusinessProxy:
         return names
 
     async def create_response(self, base_url: str, api_key: str, payload: dict[str, Any],
-                              public_model: str) -> ProxyResult:
-        body, status, headers = await self._request("POST", base_url, api_key, "/responses", payload)
+                              public_model: str, *, quota=None) -> ProxyResult:
+        body, status, headers = await self._request("POST", base_url, api_key, "/responses", payload, quota=quota)
         if (body.get("object") != "response" or not isinstance(body.get("id"), str) or not body["id"]
                 or not isinstance(body.get("model"), str) or not body["model"] or not isinstance(body.get("output"), list)
                 or body.get("status") not in ("completed", "incomplete", "failed", "cancelled")):
             raise ProxyError(502, "invalid_response", headers)
+        if quota is not None:
+            quota.terminal(body)
         body["model"] = public_model
         if body.get("error") is not None:
             body["error"] = {"code": "upstream_error", "message": _MESSAGES["upstream_error"]}
         return ProxyResult(body=body, status_code=status, headers=headers)
 
-    async def open_stream(self, base_url: str, api_key: str, payload: dict[str, Any], public_model: str):
+    async def open_stream(self, base_url: str, api_key: str, payload: dict[str, Any], public_model: str, *, quota=None):
         """Return an owned stream only after the upstream status and headers pass."""
         from backend.streaming import OwnedStream
 
@@ -314,7 +365,8 @@ class BusinessProxy:
             async with asyncio.timeout_at(deadline):
                 request = client.build_request("POST", base_url + "/responses", json=payload,
                     headers={"Authorization": f"Bearer {api_key}", "Accept": "text/event-stream"})
-                response = await client.send(request, stream=True)
+                response = await _send(client, request, payload, quota, stream=True)
+                await _account_rejection(response, quota)
             headers = _safe_headers(response, api_key)
             status = response.status_code
             if 300 <= status < 400:
@@ -327,7 +379,7 @@ class BusinessProxy:
                 raise ProxyError(502, "invalid_response", headers)
             result = OwnedStream(client, response, public_model, api_key, self.settings.stream_idle_timeout_seconds,
                                  self.settings.stream_max_event_bytes, self._slots.release, headers,
-                                 send_timeout_seconds=self.settings.timeout_seconds)
+                                 send_timeout_seconds=self.settings.timeout_seconds, quota=quota)
             transferred = True
             return result
         except (TimeoutError, httpx.TimeoutException):

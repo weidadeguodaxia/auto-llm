@@ -27,7 +27,7 @@ def _json_bytes(value: dict) -> bytes:
 class SSEDecoder:
     """Buffer one bounded event; network chunks and UTF-8 can split anywhere."""
 
-    def __init__(self, public_model: str, api_key: str, max_event_bytes: int):
+    def __init__(self, public_model: str, api_key: str, max_event_bytes: int, *, quota=None):
         self.public_model = public_model
         self.api_key = api_key
         self.max_event_bytes = max_event_bytes
@@ -42,6 +42,7 @@ class SSEDecoder:
         self.terminal_tail_bytes = 0
         self.usage_capture = None
         self.route_capture = None
+        self.quota = quota
 
     def feed(self, chunk: bytes):
         offset = 0
@@ -122,6 +123,8 @@ class SSEDecoder:
                     or not isinstance(response.get("model"), str) or not response["model"]
                     or not isinstance(response.get("output"), list)):
                 raise ProxyError(502, "invalid_response")
+            if self.quota is not None:
+                self.quota.terminal(response)
         if isinstance(response, dict):
             if response.get("object") == "response" and "model" in response:
                 response["model"] = self.public_model
@@ -177,7 +180,7 @@ class OwnedStream:
 
     def __init__(self, client: httpx.AsyncClient, response: httpx.Response, public_model: str,
                  api_key: str, idle_timeout_seconds: float, max_event_bytes: int, release: Callable[[], None],
-                 headers: dict[str, str], *, send_timeout_seconds: float):
+                 headers: dict[str, str], *, send_timeout_seconds: float, quota=None):
         self.status_code = response.status_code
         self.headers = headers
         self.idle_timeout_seconds = idle_timeout_seconds
@@ -189,7 +192,7 @@ class OwnedStream:
         self._terminal = False
         self.outcome: str | None = None
         self.error_code: str | None = None
-        self._decoder = SSEDecoder(public_model, api_key, max_event_bytes)
+        self._decoder = SSEDecoder(public_model, api_key, max_event_bytes, quota=quota)
         self._chunks = self._response.aiter_bytes()
         self._events = self._read_events()
 
@@ -206,6 +209,9 @@ class OwnedStream:
             except StopAsyncIteration:
                 return
             for event in self._decoder.feed(chunk):
+                if event[1] and self._decoder.quota is not None:
+                    # Commit before forwarding the terminal event (or any continuation I/O).
+                    await self._decoder.quota.finish()
                 if self._decoder.route_capture is not None:
                     await self._decoder.route_capture.commit()
                 yield event
@@ -285,3 +291,5 @@ class OwnedStream:
                         await self._chunks.aclose()
                     finally:
                         self._release()
+                        if self._decoder.quota is not None:
+                            await self._decoder.quota.finish()

@@ -1,0 +1,21 @@
+.quota-panel { margin-bottom: 20px; }
+.quota-panel summary { cursor: pointer; font-weight: 600; width: fit-content; }
+.quota-content { padding-top: 20px; }
+.quota-content p { font-size: 13px; line-height: 1.7; margin: 10px 0; overflow-wrap: anywhere; }
+.quota-content .section-heading { margin: 8px 0; flex-wrap: wrap; }
+.quota-controls { min-width: 0; margin: 0; padding: 0; border: 0; }
+.quota-nav, .quota-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.quota-nav { padding: 16px 0; margin-bottom: 16px; border-bottom: 1px solid var(--line); }
+.quota-nav [aria-pressed="true"] { border-color: var(--accent); }
+.quota-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; align-items: end; }
+.quota-controls label { min-width: 0; display: grid; gap: 6px; margin: 10px 0; font-size: 13px; }
+.quota-controls input, .quota-controls select { width: 100%; min-width: 0; }
+.quota-fields > button { justify-self: start; margin-bottom: 10px; }
+.quota-controls details { border-block: 1px solid var(--line); margin: 16px 0; padding: 14px 0; }
+.quota-warning { color: var(--negative); }
+.quota-windows { overflow-x: auto; }
+.quota-windows table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.quota-windows caption { text-align: left; font-weight: 600; padding: 12px 0 4px; }
+.quota-windows td, .quota-windows th { text-align: left; padding: 8px 8px 8px 0; border-bottom: 1px solid var(--line); }
+.quota-audit { padding-left: 20px; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+.quota-audit li { padding: 6px 0; }

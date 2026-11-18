@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check, Copy, Eye, Loader2, Pencil, Plus, Power, RotateCcw, Terminal, Trash2, X } from "lucide-react";
 import { api, ApiError, modelLabel, type AccessSnapshot, type Config, type Model, type Provider, type VirtualKey } from "./types";
+import QuotaManagement from "./QuotaManagement";
 import ModelCapabilities from "./ModelCapabilities";
 
 const EMPTY: AccessSnapshot = { revision: 0, providers: [], virtual_keys: [] };
@@ -198,6 +199,7 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
   const catalogOptions = [...new Set([...catalog, ...providerDraft.model_whitelist])].sort();
   return <div className="access-management">
     <div className="page-title"><div><h1>{providersView ? "上游服务商" : "虚拟 API Key"}</h1><p>{providersView ? "保存业务上游连接，并限制该服务商可使用的模型。" : "为客户端生成调用凭据，配置服务商、模型列表和路由策略。"}</p></div><button className="primary-button" disabled={loading || busy || !snapshot} onClick={() => providersView ? startProvider() : startKey()}><Plus size={14} />{providersView ? "添加服务商" : "生成 API Key"}</button></div>
+    {!providersView && <QuotaManagement />}
     {error && <div className="access-feedback error" role="alert">{error}<button disabled={busy} onClick={() => void retry()}><RotateCcw size={14} />{conflict ? "重新读取（丢弃表单修改）" : "重新读取"}</button></div>}
     {message && <p className="saved access-feedback" role="status"><Check size={14} />{message}</p>}
     {secret && <section className="panel settings-panel secret-result" aria-label="完整虚拟 API Key"><div className="section-heading"><h2>虚拟 API Key</h2><button className="icon-button" disabled={busy} aria-label="隐藏并清除完整 Key" onClick={() => { setSecret(""); setCopied(false); }}><X size={16} /></button></div><p className="muted">仅管理员可查看，请妥善保管。</p><div className="copy-value"><input aria-label="完整 API Key" value={secret} readOnly autoComplete="off" spellCheck={false} /><button onClick={async () => { try { await navigator.clipboard.writeText(secret); setCopied(true); } catch { setError("无法自动复制，请选择完整 Key 后手动复制。"); } }}><Copy size={14} />{copied ? "已复制" : "复制"}</button></div></section>}

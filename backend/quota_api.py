@@ -1,0 +1,176 @@
+"""Managed-only quota configuration. No usage payloads or key values returned."""
+from contextlib import contextmanager
+from decimal import Decimal
+import sqlite3
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
+
+from backend import quota_pricing as pricing
+from backend.access_store import AccessStoreError
+from backend.quota import QuotaError
+
+
+class Input(BaseModel):
+    model_config = ConfigDict(extra='forbid', str_strip_whitespace=True)
+
+
+class Plan(Input):
+    name: str = Field(min_length=1, max_length=80)
+    limit_5h_usd: Decimal = Field(gt=0)
+    limit_7d_usd: Decimal = Field(gt=0)
+
+
+class Selection(Input):
+    plan_id: str | None
+
+
+class Reset(Input):
+    reason: str = Field(min_length=1, max_length=300)
+    period: Literal['5h', '7d']
+
+
+class Reconciliation(Input):
+    request_id: str = Field(min_length=1, max_length=128)
+    amount_usd: Decimal = Field(ge=0)
+    reason: str = Field(min_length=1, max_length=300)
+
+
+RateValue = Annotated[Decimal, Field(ge=0, le=1000000, decimal_places=6)]
+
+
+class Rate(Input):
+    input: RateValue
+    cached_input: RateValue | None
+    cache_write: RateValue | None = None
+    output: RateValue
+
+
+class Enable(Input):
+    confirm: StrictBool
+
+
+@contextmanager
+def errors():
+    try:
+        yield
+    except QuotaError as error:
+        messages = {'quota_plan_protected': '默认套餐或仍被虚拟 Key 使用的套餐不可删除',
+                    'quota_request_conflict': '请求状态或已结算金额不一致，请刷新后核对',
+                    'quota_invalid': '额度、金额或其他参数无效', 'quota_request_not_found': '该 Key 下没有此请求',
+                    'quota_plan_not_found': '套餐不存在或已删除'}
+        raise HTTPException(error.status, {'code': error.code, 'message': messages.get(error.code, '额度存储暂不可用')}) from None
+    except pricing.QuotaPriceError as error:
+        raise HTTPException(422, str(error)) from None
+    except (AccessStoreError, sqlite3.Error, OSError):
+        raise HTTPException(503, '额度或授权存储暂不可用') from None
+
+
+def build_router(main):
+    router = APIRouter(prefix='/api/quota', dependencies=[Depends(main.require_managed_admin)])
+
+    def keys():
+        # Do not call public_snapshot(), which reveals each key to produce its suffix.
+        return {k['id']: k for k in main._access_store().snapshot()['virtual_keys']}
+
+    def existing(key_id):
+        if key_id not in keys():
+            raise HTTPException(404, '虚拟 Key 不存在')
+        return main._quota_store()
+
+    def coverage(usage, key_rows):
+        config, _ = main._config_snapshot()
+        doc = pricing.pricing_document(usage)
+        targets = {m.upstream for m in config.models if m.enabled and m.upstream}
+        active_policies = {k['policy_id'] for k in key_rows.values() if k['enabled'] and k['auto_enabled']}
+        automatic = {mid for p in config.policies if p.id in active_policies for mid in p.allowed_models}
+        required = {m.upstream for m in config.models if m.id in automatic and m.upstream}
+        missing = set()
+        for model in targets | required:
+            try:
+                pricing.model_rate(doc, model)
+            except pricing.QuotaPriceError:
+                missing.add(model)
+        return targets, missing, required, bool(doc.get('models') or doc.get('contract_rates'))
+
+    @router.get('')
+    def configuration():
+        with errors(), main._access_config_lock:
+            usage, store = main._usage_store(), main._quota_store()
+            rows = keys()
+            _, missing, required, _ = coverage(usage, rows)
+            official = usage.prices() or {}
+            return {'official_prices': {'synced_at': official.get('synced_at'), 'models': official.get('models', {}),
+                                        'long_context_models': official.get('long_context_models', {})},
+                    'enabled': pricing.enabled(usage.path), 'missing_models': sorted(missing),
+                    'required_missing_models': sorted(required & missing), 'plans': store.plans(),
+                    'keys': [{**store.status(k), 'key_name': v['name']} for k, v in rows.items()], 'rates': pricing.rates(usage)}
+
+    @router.post('/enable')
+    def enable(payload: Enable):
+        if not payload.confirm:
+            raise HTTPException(422, '必须明确确认启用全体虚拟 Key 限额')
+        with errors(), main._access_config_lock:
+            usage = main._usage_store()
+            targets, missing, required, has_rates = coverage(usage, keys())
+            if not has_rates or (targets and not targets - missing) or required & missing:
+                raise HTTPException(409, '请先配置可用模型和已启用自动优选策略全部候选模型的费率')
+            usage.writer.run(lambda db: db.execute('INSERT INTO quota_settings(id,enabled) VALUES(1,1) '
+                                                    'ON CONFLICT(id) DO UPDATE SET enabled=1').rowcount)
+            return {'enabled': True}
+
+    @router.post('/plans')
+    def create_plan(payload: Plan):
+        with errors():
+            return main._quota_store().save_plan(None, **payload.model_dump())
+
+    @router.put('/plans/{plan_id}')
+    def edit_plan(plan_id: str, payload: Plan):
+        with errors():
+            return main._quota_store().save_plan(plan_id, **payload.model_dump())
+
+    @router.delete('/plans/{plan_id}')
+    def remove_plan(plan_id: str):
+        with errors(), main._access_config_lock:
+            main._quota_store().delete_plan(plan_id, live_key_ids=set(keys()))
+            return {'ok': True}
+
+    @router.put('/keys/{key_id}/plan')
+    def assign(key_id: str, payload: Selection):
+        with errors(), main._access_config_lock:
+            return existing(key_id).assign(key_id, payload.plan_id)
+
+    @router.post('/keys/{key_id}/reset')
+    def reset(key_id: str, payload: Reset):
+        with errors():
+            return existing(key_id).reset(key_id, payload.period, payload.reason, 'managed-admin')
+
+    @router.get('/keys/{key_id}/audit')
+    def audit(key_id: str):
+        with errors():
+            return {'events': existing(key_id).audit(key_id)}
+
+    @router.get('/keys/{key_id}/pending')
+    def pending(key_id: str):
+        with errors():
+            return {'requests': existing(key_id).list_pending(key_id)}
+
+    @router.post('/keys/{key_id}/reconcile')
+    def reconcile(key_id: str, payload: Reconciliation):
+        with errors():
+            return existing(key_id).reconcile(payload.request_id, payload.amount_usd, payload.reason, 'managed-admin', key_id=key_id)
+
+    @router.put('/rates/{model:path}')
+    def set_rate(model: str, payload: Rate):
+        with errors(), main._access_config_lock:
+            pricing.set_rate(main._usage_store(), model, payload.model_dump())
+            return {'ok': True}
+
+    @router.delete('/rates/{model:path}')
+    def delete_rate(model: str):
+        with errors(), main._access_config_lock:
+            pricing.set_rate(main._usage_store(), model, None)
+            return {'ok': True}
+
+    return router

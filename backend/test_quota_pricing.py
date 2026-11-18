@@ -1,0 +1,82 @@
+"""Isolated quota price and administrative contract; no network calls."""
+from decimal import Decimal
+from unittest import TestCase
+
+from backend.quota_pricing import QuotaPriceError, charge, model_rate, pricing_document, quote
+from backend.test_access_api import AccessApiFixture, main
+
+
+RATE = {'input': '2.5', 'output': '10', 'cached_input': '0.25', 'cache_write': '3'}
+DOC = {'models': {'text-a': {**RATE, 'cache_write_30m': '3', 'cache_write_12h': '6.25'}}}
+
+
+class QuotaPriceTests(TestCase):
+    def test_disjoint_components_and_pinned_quote(self):
+        rate = quote(DOC, 'text-a', {'tools': [{'type': 'function'}]})
+        response = {'usage': {'input_tokens': 1000, 'output_tokens': 100, 'input_tokens_details': {
+            'cached_tokens': 800, 'cache_write_tokens': 100, 'cache_write_30m_tokens': 100}, 'output_tokens_details': {'reasoning_tokens': 60}}}
+        self.assertEqual(charge(rate, response), Decimal('0.00175'))
+        self.assertEqual(rate, model_rate({'models': DOC['models'], 'contract_rates': {'text-a': {**RATE,'input': 0}}}, 'text-a'))
+        details = response['usage']['input_tokens_details']
+        del details['cache_write_30m_tokens']
+        with self.assertRaises(QuotaPriceError): charge(rate, response)
+        details['cache_write_12h_tokens'] = 100
+        self.assertEqual(charge(rate, response), Decimal('0.002075'))
+        with self.assertRaises(QuotaPriceError): model_rate(DOC, 'text-a-special')
+
+    def test_boundary_uses_explicit_long_price_and_never_infers_it(self):
+        doc = {**DOC, 'max_input_tokens':272000, 'context_boundary':{'metric':'input_tokens','short':'<=','long':'>'},
+               'long_context_models':{'text-a':{**RATE, 'input':5}}}
+        rate = model_rate(doc, 'text-a')
+        def cost(n):
+            return charge(rate, {'usage':{'input_tokens':n,'output_tokens':0,'input_tokens_details':{'cached_tokens':0}}})
+        self.assertEqual(cost(272000), Decimal('0.68'))
+        self.assertEqual(cost(272001), Decimal('1.360005'))
+
+    def test_fail_closed_for_uncertain_price_or_usage(self):
+        for changed in ({'service_tier':'priority'}, {'tools':[{'type':'image_generation'}]},
+                        {'input':[{'role':'user','content':[{'type':'input_image'}]}]}):
+            with self.subTest(changed=changed), self.assertRaises(QuotaPriceError): quote(DOC,'text-a',changed)
+        rate = model_rate(DOC, 'text-a')
+        for changed in ({'input_tokens':None}, {'input_tokens_details':{}}, {'output_tokens': True},
+                        {'input_tokens_details': {'cached_tokens':11}}, {'input_tokens': 300000},
+                        {'input_tokens_details':{'cached_tokens':0, 'cache_write_tokens':3}, 'cache_creation_input_tokens':1}):
+            body = {'usage': {'input_tokens':10, 'output_tokens':0, 'input_tokens_details':{'cached_tokens':0}, **changed}}
+            with self.subTest(changed=changed), self.assertRaises(QuotaPriceError): charge(rate,body)
+
+
+class QuotaAdminTests(AccessApiFixture):
+    async def test_security_pricing_activation_and_plan_lifecycle(self):
+        base='/api/quota'
+        self.assertEqual((await self.client.get(base)).status_code,401)
+        created=await self.make_key(auto=True,policy='policy-alpha')
+        key=created['virtual_key']['id']; token=created['api_key']; self.client.cookies.clear()
+        self.assertEqual((await self.client.get(base,headers={'Authorization':f'Bearer {token}'})).status_code,401)
+        await self.login()
+        self.assertEqual((await self.client.post(base+'/enable',json={'confirm':True})).status_code,403)
+        async def send(method,path,body):
+            return await self.client.request(method,base+path,json=body,headers=self.write_headers)
+        first=(await self.client.get(base)).json()
+        self.assertFalse(first['enabled']); self.assertEqual(first['plans'][0]['limit_7d_usd'],'100'); self.assertIsNone(first['keys'][0]['plan_id'])
+        self.assertNotIn(token,str(first)); self.assertIsNone(first['official_prices']['synced_at'])
+        self.assertEqual((await send('POST','/enable',{'confirm':True})).status_code,409)
+        self.assertEqual((await send('PUT','/rates/up-a-sol', RATE)).status_code,200)
+        self.assertEqual((await send('POST','/enable',{'confirm':True})).status_code,409)
+        self.assertEqual((await send('PUT','/rates/up-a-luna',RATE)).status_code,200)
+        self.assertEqual((await send('POST','/enable',{'confirm':True})).status_code,200)
+        self.assertEqual((await send('PUT','/rates/up-a-sol',{**RATE,'input':-1})).status_code,422)
+        new=(await send('POST','/plans',{'name':'加量','limit_5h_usd':'50','limit_7d_usd':'200'})).json()
+        key_path=f'/keys/{key}'; self.assertEqual((await send('PUT',key_path+'/plan',{'plan_id':new['id']})).status_code,200)
+        self.assertEqual((await send('DELETE','/plans/'+new['id'],{})).status_code,409)
+        self.assertEqual((await send('PUT',key_path+'/plan',{'plan_id':None})).status_code,200)
+        self.assertEqual((await send('DELETE','/plans/'+new['id'],{})).status_code,200)
+        self.assertEqual((await send('DELETE','/plans/default',{})).status_code,409)
+        self.assertEqual((await send('POST',key_path+'/reset',{'period':'7d','reason':' '})).status_code,422)
+        main._usage_store().save_prices({'models':{'up-a-sol':{**RATE,'output':15}},'synced_at':'2026-11-18T00:00:00Z'})
+        second=(await self.client.get(base)).json();self.assertTrue(second['enabled']);self.assertEqual(second['official_prices']['models']['up-a-sol']['output'],15)
+        self.assertEqual(model_rate(pricing_document(main._usage_store()),'up-a-sol')['output'],'15')
+        ledger=main._quota_store();ledger.admit(key,'synthetic-pending');ledger.pending('synthetic-pending')
+        self.assertEqual((await self.client.get(base+key_path+'/pending')).json()['requests'][0]['request_id'],'synthetic-pending')
+        self.assertEqual((await send('POST',key_path+'/reconcile',{'request_id':'synthetic-pending','amount_usd':'2.35','reason':'测试凭据核对'})).status_code,200)
+        self.assertEqual((await send('POST',key_path+'/reset',{'period':'5h','reason':'测试重置'})).status_code,200)
+        audit=(await self.client.get(base+key_path+'/audit')).json()['events'];self.assertEqual(audit[0]['actor'],'managed-admin')
