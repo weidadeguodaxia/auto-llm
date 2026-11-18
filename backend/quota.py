@@ -160,10 +160,11 @@ class QuotaStore:
         assigned = self._assignment(db, key_id)
         plan = self._plan(db, assigned or DEFAULT_PLAN_ID)
         active = {r['period']: r for r in db.execute('SELECT * FROM quota_windows WHERE key_id=? AND active=1 '
-                                                     'AND expires_at>?', (key_id, now))}
+                                                     'AND (expires_at=0 OR expires_at>?)', (key_id, now))}
         windows = {p: dict(used_usd=active[p]['used_usd'] if p in active else '0',
                            limit_usd=plan['limit_' + p + '_usd'],
-                           expires_at=active[p]['expires_at'] if p in active else None) for p in PERIODS}
+                           expires_at=active[p]['expires_at'] if p in active and active[p]['expires_at'] > 0 else None)
+                   for p in PERIODS}
         counts = dict(db.execute("SELECT state,count(*) FROM quota_requests WHERE key_id=? AND state IN ('pending','inflight') GROUP BY state", (key_id,)))
         return dict(key_id=key_id, plan_id=assigned, effective_plan_id=plan['id'], windows=windows, pending_count=counts.get('pending', 0),
                     inflight_count=counts.get('inflight', 0)), active
@@ -217,10 +218,9 @@ class QuotaStore:
                 if period in active:
                     ids[period] = active[period]['id']
                 else:
-                    status['windows'][period]['expires_at'] = now + seconds
                     db.execute('UPDATE quota_windows SET active=0 WHERE key_id=? AND period=? AND active=1', (key_id, period))
                     ids[period] = db.execute('INSERT INTO quota_windows(key_id,period,expires_at,used_usd,active) '
-                                             "VALUES(?,?,?,'0',1)", (key_id, period, now + seconds)).lastrowid
+                                             "VALUES(?,?,0,'0',1)", (key_id, period)).lastrowid
             db.execute("INSERT INTO quota_requests VALUES(?,?,?,?,?,'inflight',NULL)",
                        (request_id, key_id, now, ids['5h'], ids['7d']))
             return status['windows']
@@ -228,9 +228,6 @@ class QuotaStore:
     def _reset_period(self, db, key_id, period, reason, actor, now):
         before = self._snapshot(db, key_id, now)[0]['windows'][period]
         db.execute('UPDATE quota_windows SET active=0 WHERE key_id=? AND period=? AND active=1', (key_id, period))
-        if before['expires_at'] is not None:
-            db.execute("INSERT INTO quota_windows(key_id,period,expires_at,used_usd,active) VALUES(?,?,?,'0',1)",
-                       (key_id, period, before['expires_at']))
         remaining = _usd(max(0, _units(before['limit_usd']) - _units(before['used_usd'])))
         _audit(db, key_id, 'reset', actor=actor, reason=reason, period=period, before=before,
                before_remaining_usd=remaining, after_remaining_usd=before['limit_usd'])
@@ -293,11 +290,24 @@ class QuotaStore:
             return False
         if row['state'] != required_state:
             raise QuotaError('quota_request_conflict', 409)
+        now = int(time.time())
         for period in PERIODS:
             window_id = row['window_' + period]
             used, = db.execute('SELECT used_usd FROM quota_windows WHERE id=?', (window_id,)).fetchone()
             db.execute('UPDATE quota_windows SET used_usd=? WHERE id=?', (_usd(_units(used) + _units(amount)), window_id))
         db.execute("UPDATE quota_requests SET state='settled',amount_usd=? WHERE request_id=?", (amount, row['request_id']))
+        for period, seconds in PERIODS.items():
+            window_id = row['window_' + period]
+            active, expires_at = db.execute('SELECT active,expires_at FROM quota_windows WHERE id=?',
+                                            (window_id,)).fetchone()
+            if active and expires_at == 0 and _units(amount) > 0:
+                db.execute('UPDATE quota_windows SET expires_at=? WHERE id=?', (now + seconds, window_id))
+            elif active and expires_at == 0:
+                outstanding, = db.execute(
+                    "SELECT count(*) FROM quota_requests WHERE state IN ('inflight','pending') "
+                    "AND (window_5h=? OR window_7d=?)", (window_id, window_id)).fetchone()
+                if outstanding == 0:
+                    db.execute('UPDATE quota_windows SET active=0 WHERE id=?', (window_id,))
         return True
 
     def settle(self, request_id, amount_usd):

@@ -139,7 +139,7 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
   const [resetError, setResetError] = useState("");
   const [resetUncertain, setResetUncertain] = useState(false);
   async function resetQuota(item?: VirtualKey) {
-    if (item && !window.confirm(`确定重置「${item.name}」的 5h 和 7d 已用额度？原周期到期时间不变，待核账和历史记录保留。`)) return;
+    if (item && !window.confirm(`确定重置「${item.name}」的 5h 和 7d 已用额度？下一次产生正额度消耗的请求将重新开始 5h 和 7d 周期；待核账和历史记录保留。`)) return;
     setQuotaBusy(true); setQuotaNotice(""); setQuotaActionError(""); setResetError("");
     try {
       const path = item ? `/api/quota/keys/${encodeURIComponent(item.id)}/reset-all` : "/api/quota/reset-all";
@@ -324,7 +324,7 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
           <option value="">所有套餐</option>{quota?.plans.map(plan => <option key={plan.id} value={plan.id}>{plan.name}</option>)}
         </select></label></div>
         <p className="quota-warning">将重置所选范围内所有虚拟凭证的 5h 和 7d 已用额度（含停用凭证）；以确认时的生效套餐为准，跟随默认的凭证计入默认套餐。</p>
-        <p className="muted">原周期到期时间不变，待核账和历史记录保留；重置前已在途请求的费用仍归入原额度记录。</p>
+        <p className="muted">所选凭证下一次产生正额度消耗时，重新开始 5h 和 7d 周期；零费用请求不启动周期。待核账和历史记录保留，重置前已在途请求的费用仍归入原额度记录。</p>
         {resetError && <p role="alert" className="error">{resetError}</p>}
         <div className="access-form-actions"><button type="button" disabled={quotaBusy} onClick={() => { setResetDialog(false); setResetError(""); }}>取消</button><button type="submit" className="danger-button" disabled={quotaBusy || resetUncertain}>{quotaBusy ? "重置中…" : "确认重置"}</button></div>
       </form>
