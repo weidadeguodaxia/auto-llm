@@ -31,6 +31,12 @@ class Reset(Input):
     reason: str = Field(min_length=1, max_length=300)
     period: Literal['5h', '7d']
 
+class ResetAll(Input):
+    confirm: StrictBool
+
+class ResetByPlan(ResetAll):
+    plan_id: str | None
+
 
 class Reconciliation(Input):
     request_id: str = Field(min_length=1, max_length=128)
@@ -182,6 +188,21 @@ def build_router(main):
     def reset(key_id: str, payload: Reset):
         with errors():
             return existing(key_id).reset(key_id, payload.period, payload.reason, 'managed-admin')
+
+    @router.post('/keys/{key_id}/reset-all')
+    def reset_key_all(key_id: str, payload: ResetAll):
+        if not payload.confirm:
+            raise HTTPException(422, '必须确认重置额度')
+        with errors(), main._access_config_lock:
+            return existing(key_id).reset_keys([key_id], '管理员重置凭证额度', 'managed-admin')
+
+    @router.post('/reset-all')
+    def reset_all(payload: ResetByPlan):
+        if not payload.confirm:
+            raise HTTPException(422, '必须确认重置额度')
+        with errors(), main._access_config_lock:
+            return main._quota_store().reset_keys(keys(), '管理员批量重置凭证额度', 'managed-admin',
+                                                  plan_id=payload.plan_id)
 
     @router.get('/keys/{key_id}/audit')
     def audit(key_id: str):

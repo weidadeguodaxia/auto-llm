@@ -134,6 +134,26 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
   const [quotaActionError, setQuotaActionError] = useState("");
   const [quotaNotice, setQuotaNotice] = useState("");
   const [quotaStale, setQuotaStale] = useState(false);
+  const [resetDialog, setResetDialog] = useState(false);
+  const [resetPlan, setResetPlan] = useState("");
+  const [resetError, setResetError] = useState("");
+  const [resetUncertain, setResetUncertain] = useState(false);
+  async function resetQuota(item?: VirtualKey) {
+    if (item && !window.confirm(`确定重置「${item.name}」的 5h 和 7d 已用额度？原周期到期时间不变，待核账和历史记录保留。`)) return;
+    setQuotaBusy(true); setQuotaNotice(""); setQuotaActionError(""); setResetError("");
+    try {
+      const path = item ? `/api/quota/keys/${encodeURIComponent(item.id)}/reset-all` : "/api/quota/reset-all";
+      const body = item ? { confirm: true } : { confirm: true, plan_id: resetPlan || null };
+      const result = await api<{ count: number }>(path, body, "POST");
+      setResetDialog(false); setQuotaNotice(`已重置 ${result.count} 个虚拟凭证的 5h 和 7d 额度。`);
+      setQuotaRevision(n => n + 1);
+    } catch (err) {
+      const uncertain = !(err instanceof ApiError) || err.status === 409 || err.status >= 500;
+      const message = `${(err as Error).message}。${uncertain ? "操作结果可能未知，请关闭弹窗并刷新额度、核对审计后再操作。" : "请检查选择后重试。"}`;
+      if (item) setQuotaActionError(message); else { setResetError(message); setResetUncertain(uncertain); }
+      if (uncertain) setQuotaStale(true);
+    } finally { setQuotaBusy(false); }
+  }
   const quotaWrite: Write = async (path, method, body, success) => {
     setQuotaBusy(true); setQuotaActionError(""); setQuotaNotice("");
     try {
@@ -298,6 +318,17 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
       {error && <p role="alert" className="error">{error}</p>}
       {secretPanel}
     </AccessDialog>}
+    {resetDialog && <AccessDialog title="批量重置已用额度" busy={quotaBusy} close={() => { setResetDialog(false); setResetError(""); }}>
+      <form onSubmit={event => { event.preventDefault(); if (!quotaBusy && !resetUncertain) void resetQuota(); }}>
+        <div className="access-fields"><label>重置范围<select aria-label="重置范围" value={resetPlan} onChange={event => setResetPlan(event.target.value)}>
+          <option value="">所有套餐</option>{quota?.plans.map(plan => <option key={plan.id} value={plan.id}>{plan.name}</option>)}
+        </select></label></div>
+        <p className="quota-warning">将重置所选范围内所有虚拟凭证的 5h 和 7d 已用额度（含停用凭证）；以确认时的生效套餐为准，跟随默认的凭证计入默认套餐。</p>
+        <p className="muted">原周期到期时间不变，待核账和历史记录保留；重置前已在途请求的费用仍归入原额度记录。</p>
+        {resetError && <p role="alert" className="error">{resetError}</p>}
+        <div className="access-form-actions"><button type="button" disabled={quotaBusy} onClick={() => { setResetDialog(false); setResetError(""); }}>取消</button><button type="submit" className="danger-button" disabled={quotaBusy || resetUncertain}>{quotaBusy ? "重置中…" : "确认重置"}</button></div>
+      </form>
+    </AccessDialog>}
     {quotaKey && <AccessDialog title={`套餐 · ${quotaKey.name}`} busy={quotaBusy || quotaLoading} close={() => { setQuotaKey(null); setQuotaActionError(""); setQuotaNotice(""); setQuotaStale(false); }}>
       {quotaActionError && <p role="alert" className="error">{quotaActionError}</p>}
       {quotaNotice && <p role="status" className="saved">{quotaNotice}</p>}
@@ -312,10 +343,10 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
         {!providersView && <div className="key-quota-toolbar">
           <p role={quotaError ? "alert" : undefined} className={quotaError ? "error" : "muted"}>
             {quotaError || (quota ? `${quota.enabled ? "额度拦截已开启" : "额度拦截未开启"} · 已用占比${quotaReadAt ? ` · 更新于 ${quotaReadAt.toLocaleTimeString()}` : ""}` : "正在读取套餐额度…")}
-          </p><button disabled={quotaLoading} onClick={() => setQuotaRevision(n => n + 1)}><RotateCcw size={14} />{quotaLoading ? "读取中…" : "刷新额度"}</button>
+          </p><div className="key-quota-toolbar-actions"><button disabled={quotaLoading || quotaBusy} onClick={() => setQuotaRevision(n => n + 1)}><RotateCcw size={14} />{quotaLoading ? "读取中…" : "刷新额度"}</button><button disabled={quotaLoading || quotaBusy || !quota || quotaStale} onClick={() => { setResetPlan(""); setResetError(""); setResetUncertain(false); setResetDialog(true); }}>一键全部重置</button></div>
         </div>}
-        {!providersView && quotaActionError && <p role="alert" className="error">{quotaActionError}</p>}
-        {!providersView && quotaNotice && <p role="status" className="saved">{quotaNotice}</p>}
+        {!providersView && !quotaKey && quotaActionError && <p role="alert" className="error">{quotaActionError}</p>}
+        {!providersView && !quotaKey && quotaNotice && <p role="status" className="saved">{quotaNotice}</p>}
         {providersView && <div className="provider-type-tabs" role="tablist" aria-label="服务商类型"><button role="tab" aria-selected="true" aria-controls="provider-list-openai" id="provider-type-openai">OpenAI</button></div>}
         {providersView ? <div id="provider-list-openai" role="tabpanel" aria-labelledby="provider-type-openai">
           {!data.providers.length ? <div className="empty-row"><p>尚未添加服务商。</p><p>添加服务商后，即可使用同类型全局映射并授权给客户端。</p></div> : data.providers.map((item) => <button key={item.id} className={`access-list-row ${selected === item.id ? "selected" : ""}`} disabled={busy} onClick={() => startProvider(item)}><span className="row-identity"><b>{item.name}</b><small>{item.base_url}</small></span><span className={item.enabled ? "status" : "status off"}>{item.enabled ? "已启用" : "已停用"}</span></button>)}
@@ -326,7 +357,7 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
             <td className="quota-column"><QuotaPercent window={itemQuota?.windows["5h"]} period="5h" loading={quotaLoading} /></td>
             <td className="quota-column"><QuotaPercent window={itemQuota?.windows["7d"]} period="7d" loading={quotaLoading} /></td>
             <td><span className={item.enabled ? "status" : "status off"}>{item.enabled ? "已启用" : "已停用"}</span></td>
-            <td><div className="key-table-actions">{!!itemQuota?.pending_count && <button disabled={busy || quotaBusy || quotaLoading} onClick={() => void reconcileFree(item)}>核账</button>}<button disabled={busy || quotaBusy || quotaLoading || !itemQuota} onClick={() => { setQuotaKey(item); setQuotaActionError(""); setQuotaNotice(""); setQuotaStale(false); }}>套餐</button><button disabled={busy} onClick={() => openGuide(item)}><Terminal size={15} />使用密钥</button><button disabled={busy} onClick={() => void toggleKey(item)}><Power size={15} />{item.enabled ? "停用" : "启用"}</button><button disabled={busy} onClick={() => startKey(item)}><Pencil size={15} />编辑</button><button disabled={busy} onClick={() => void removeKey(item)}><Trash2 size={15} />删除</button></div></td>
+            <td><div className="key-table-actions">{!!itemQuota?.pending_count && <button disabled={busy || quotaBusy || quotaLoading} onClick={() => void reconcileFree(item)}>核账</button>}<button disabled={busy || quotaBusy || quotaLoading || !itemQuota || quotaStale} onClick={() => void resetQuota(item)}>重置</button><button disabled={busy || quotaBusy || quotaLoading || !itemQuota} onClick={() => { setQuotaKey(item); setQuotaActionError(""); setQuotaNotice(""); setQuotaStale(false); }}>套餐</button><button disabled={busy} onClick={() => openGuide(item)}><Terminal size={15} />使用密钥</button><button disabled={busy} onClick={() => void toggleKey(item)}><Power size={15} />{item.enabled ? "停用" : "启用"}</button><button disabled={busy} onClick={() => startKey(item)}><Pencil size={15} />编辑</button><button disabled={busy} onClick={() => void removeKey(item)}><Trash2 size={15} />删除</button></div></td>
           </tr>; })}
         </tbody></table></div>}
       </section>

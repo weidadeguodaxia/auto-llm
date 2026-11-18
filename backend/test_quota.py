@@ -80,6 +80,42 @@ class QuotaTests(unittest.TestCase):
         self.assertEqual(self.q.check('k')['windows']['7d']['expires_at'], 605800)
         self.assertEqual(self.q.check('k')['windows']['5h']['expires_at'], 19000)
 
+    def test_reset_keys_filters_effective_plan_and_is_atomic(self):
+        plan = self.q.save_plan(None, 'team', 25, 100)
+        for key in ('default-key', 'team-key', 'pending-key'):
+            self.q.admit(key, key + '-paid')
+            self.q.settle(key + '-paid', 5)
+        self.q.assign('team-key', plan['id'])
+        self.q.admit('default-key', 'old-inflight')
+        self.q.admit('pending-key', 'pending')
+        self.q.pending('pending')
+        before = self.q.status('default-key')['windows']
+        audit = __import__('backend.quota', fromlist=['_audit'])._audit
+        calls = 0
+        def fail_on_second(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise sqlite3.OperationalError('synthetic failure')
+            return audit(*args, **kwargs)
+        with patch('backend.quota._audit', side_effect=fail_on_second):
+            self.error('quota_storage', 503, self.q.reset_keys,
+                       ['default-key', 'team-key'], 'batch', 'admin')
+        self.assertEqual(self.q.status('default-key')['windows'], before)
+        self.assertEqual(self.q.reset_keys(['default-key', 'team-key', 'pending-key'], 'batch', 'admin',
+                                           plan_id='default'), {'count': 2})
+        for period in ('5h', '7d'):
+            after = self.q.status('default-key')['windows'][period]
+            self.assertEqual((after['used_usd'], after['expires_at']), ('0', before[period]['expires_at']))
+        self.assertEqual(self.q.status('team-key')['windows']['5h']['used_usd'], '5')
+        self.assertEqual(self.q.status('pending-key')['pending_count'], 1)
+        self.q.settle('old-inflight', 2)
+        self.assertEqual(self.q.status('default-key')['windows']['5h']['used_usd'], '0')
+        self.assertEqual(len([event for event in self.q.audit('default-key') if event['action'] == 'reset']), 2)
+        self.error('quota_plan_not_found', 404, self.q.reset_keys, ['team-key'], 'batch', 'admin', plan_id='missing')
+        self.assertEqual(self.q.reset_keys(['default-key', 'team-key', 'pending-key'], 'all', 'admin'), {'count': 3})
+        self.assertEqual(self.q.status('team-key')['windows']['7d']['used_usd'], '0')
+
     def test_exact_expiry_and_idle_time_only_admission_starts_a_new_cycle(self):
         self.q.admit('k', 'old')
         self.q.admit('k', 'paid')

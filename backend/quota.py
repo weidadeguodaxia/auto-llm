@@ -225,6 +225,16 @@ class QuotaStore:
                        (request_id, key_id, now, ids['5h'], ids['7d']))
             return status['windows']
 
+    def _reset_period(self, db, key_id, period, reason, actor, now):
+        before = self._snapshot(db, key_id, now)[0]['windows'][period]
+        db.execute('UPDATE quota_windows SET active=0 WHERE key_id=? AND period=? AND active=1', (key_id, period))
+        if before['expires_at'] is not None:
+            db.execute("INSERT INTO quota_windows(key_id,period,expires_at,used_usd,active) VALUES(?,?,?,'0',1)",
+                       (key_id, period, before['expires_at']))
+        remaining = _usd(max(0, _units(before['limit_usd']) - _units(before['used_usd'])))
+        _audit(db, key_id, 'reset', actor=actor, reason=reason, period=period, before=before,
+               before_remaining_usd=remaining, after_remaining_usd=before['limit_usd'])
+
     def reset(self, key_id, period, reason, actor):
         if period not in PERIODS:
             raise QuotaError('quota_invalid', 400, {'field': 'period'})
@@ -232,14 +242,23 @@ class QuotaStore:
         _text(actor, 'actor')
         _text(key_id, 'key_id')
         with self._transaction(write=True) as db:
-            before = self._snapshot(db, key_id, int(time.time()))[0]['windows'][period]
-            db.execute('UPDATE quota_windows SET active=0 WHERE key_id=? AND period=? AND active=1', (key_id, period))
-            if before['expires_at'] is not None:
-                db.execute("INSERT INTO quota_windows(key_id,period,expires_at,used_usd,active) VALUES(?,?,?,'0',1)",
-                           (key_id, period, before['expires_at']))
-            remaining = _usd(max(0, _units(before['limit_usd']) - _units(before['used_usd'])))
-            _audit(db, key_id, 'reset', actor=actor, reason=reason, period=period, before=before,
-                   before_remaining_usd=remaining, after_remaining_usd=before['limit_usd'])
+            self._reset_period(db, key_id, period, reason, actor, int(time.time()))
+
+    def reset_keys(self, key_ids, reason, actor, *, plan_id=None):
+        """Reset both active windows atomically for live keys matching their effective plan."""
+        _text(reason, 'reason')
+        _text(actor, 'actor')
+        ids = sorted({_text(key_id, 'key_id') for key_id in key_ids})
+        with self._transaction(write=True) as db:
+            if plan_id is not None:
+                self._plan(db, plan_id)
+            now = int(time.time())
+            selected = [key_id for key_id in ids
+                        if plan_id is None or (self._assignment(db, key_id) or DEFAULT_PLAN_ID) == plan_id]
+            for key_id in selected:
+                for period in PERIODS:
+                    self._reset_period(db, key_id, period, reason, actor, now)
+            return {'count': len(selected)}
 
     @staticmethod
     def _request(db, request_id, key_id=None):

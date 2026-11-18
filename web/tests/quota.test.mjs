@@ -317,6 +317,48 @@ test('额度到期自动刷新，后台错过后恢复页面补刷新且不重�
   assert.equal(reads.filter(path => path === '/api/quota').length, nextBaseline + 1);
 });
 
+test('行内重置及按生效套餐批量重置，取消和失败不误报成功', async t => {
+  const { page, data, btn, handlers, writes } = await setup(t, { credentials: true });
+  data.plans.push({ id: 'team', name: '团队套餐', limit_5h_usd: '10', limit_7d_usd: '50' });
+  await btn('刷新额度').click();
+  const row = page.getByRole('row').filter({ hasText: '开发凭证' });
+  page.once('dialog', dialog => { assert.match(dialog.message(), /5h 和 7d/); return dialog.dismiss(); });
+  await row.getByRole('button', { name: '重置', exact: true }).click();
+  assert.deepEqual(writes, []);
+  handlers.set('POST /api/quota/keys/key-a/reset-all', route => route.fulfill({ json: { count: 1 } }));
+  page.once('dialog', dialog => dialog.accept());
+  const refreshed = page.waitForResponse(response => response.url().endsWith('/api/quota') && response.request().method() === 'GET');
+  await row.getByRole('button', { name: '重置', exact: true }).click(); await refreshed;
+  assert.deepEqual(writes[0], { path: '/api/quota/keys/key-a/reset-all', method: 'POST',
+    body: { confirm: true }, csrf: 'offline-csrf' });
+  await page.getByRole('status').filter({ hasText: '已重置 1 个虚拟凭证' }).waitFor();
+
+  await btn('一键全部重置').click();
+  let dialog = page.getByRole('dialog', { name: '批量重置已用额度' });
+  await dialog.getByText(/跟随默认的凭证计入默认套餐/).waitFor();
+  await screenshot(page, 'bulk-quota-reset');
+  await dialog.getByRole('button', { name: '取消' }).click();
+  assert.equal(writes.length, 1);
+  await btn('一键全部重置').click();
+  dialog = page.getByRole('dialog', { name: '批量重置已用额度' });
+  await dialog.getByLabel('重置范围').selectOption('team');
+  handlers.set('POST /api/quota/reset-all', route => route.fulfill({ json: { count: 2 } }));
+  const bulkRefresh = page.waitForResponse(response => response.url().endsWith('/api/quota') && response.request().method() === 'GET');
+  await dialog.getByRole('button', { name: '确认重置' }).click(); await bulkRefresh;
+  assert.deepEqual(writes[1], { path: '/api/quota/reset-all', method: 'POST',
+    body: { confirm: true, plan_id: 'team' }, csrf: 'offline-csrf' });
+  await page.getByRole('status').filter({ hasText: '已重置 2 个虚拟凭证' }).waitFor();
+
+  await btn('一键全部重置').click();
+  dialog = page.getByRole('dialog', { name: '批量重置已用额度' });
+  assert.equal(await dialog.getByLabel('重置范围').inputValue(), '');
+  handlers.set('POST /api/quota/reset-all', route => route.fulfill({ status: 503, json: { detail: '服务暂不可用' } }));
+  await dialog.getByRole('button', { name: '确认重置' }).click();
+  await dialog.getByRole('alert').filter({ hasText: '操作结果可能未知' }).waitFor();
+  assert.equal(await dialog.getByRole('button', { name: '确认重置' }).isDisabled(), true);
+  assert.deepEqual(writes[2].body, { confirm: true, plan_id: null });
+});
+
 for (const width of [1440, 768, 390]) test(`客户端凭证额度列与浮窗布局 ${width}px`, async t => {
   const { page, data, btn } = await setup(t, { width, credentials: true });
   data.keys[0].windows['5h'] = { used_usd: '6.25', limit_usd: '25', expires_at: Math.floor(Date.now() / 1000) + 15000 };

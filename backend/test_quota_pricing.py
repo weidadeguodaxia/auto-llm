@@ -74,6 +74,36 @@ class QuotaPriceTests(TestCase):
 
 
 class QuotaAdminTests(AccessApiFixture):
+    async def test_reset_all_security_scope_and_default_assignment(self):
+        first = await self.make_key(name='first')
+        second = await self.make_key(name='second')
+        first_id, second_id = first['virtual_key']['id'], second['virtual_key']['id']
+        store = main._quota_store()
+        plan = store.save_plan(None, 'custom', 20, 80)
+        store.assign(second_id, plan['id'])
+        for key_id in (first_id, second_id):
+            store.admit(key_id, key_id + '-request')
+            store.settle(key_id + '-request', 3)
+        body = {'confirm': True, 'plan_id': 'default'}
+        self.assertEqual((await self.client.post('/api/quota/reset-all', json=body)).status_code, 403)
+        self.assertEqual((await self.client.post('/api/quota/reset-all', json={'confirm': False, 'plan_id': None},
+                                                 headers=self.write_headers)).status_code, 422)
+        result = await self.client.post('/api/quota/reset-all', json=body, headers=self.write_headers)
+        self.assertEqual((result.status_code, result.json()), (200, {'count': 1}))
+        self.assertEqual(store.status(first_id)['windows']['7d']['used_usd'], '0')
+        self.assertEqual(store.status(second_id)['windows']['7d']['used_usd'], '3')
+        result = await self.client.post(f'/api/quota/keys/{second_id}/reset-all', json={'confirm': True},
+                                        headers=self.write_headers)
+        self.assertEqual((result.status_code, result.json()), (200, {'count': 1}))
+        self.assertEqual(store.status(second_id)['windows']['5h']['used_usd'], '0')
+        self.assertTrue(all(event['actor'] == 'managed-admin' for event in store.audit(second_id)[:2]))
+        missing = await self.client.post('/api/quota/keys/missing/reset-all', json={'confirm': True},
+                                         headers=self.write_headers)
+        self.assertEqual(missing.status_code, 404)
+        self.client.cookies.clear()
+        self.assertEqual((await self.client.post('/api/quota/reset-all', json=body,
+                                                 headers={'Authorization': 'Bearer ' + first['api_key']})).status_code, 401)
+
     async def test_image_only_activation_requires_usable_rates_for_all_candidates(self):
         await self.make_key(auto=True, policy='policy-beta', providers=['beta'])
         await self.login()

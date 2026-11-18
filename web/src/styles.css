@@ -1690,6 +1690,7 @@ html:has(.usage-page), .usage-page, .usage-page * { scrollbar-color: #55545c #1b
 .key-quota-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }
 .key-quota-toolbar p { margin: 0; font-size: 12px; }
 .key-quota-toolbar button { flex: none; }
+.key-quota-toolbar-actions { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .key-table { min-width: 1040px; }
 .key-table .quota-column { text-align: right; font-variant-numeric: tabular-nums; }
 .key-plan { display: grid; gap: 5px; min-width: 80px; max-width: 180px; overflow-wrap: anywhere; }
