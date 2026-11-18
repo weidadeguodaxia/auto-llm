@@ -97,12 +97,12 @@ def image_prices(lines):
     return models, 'GPT Image 2 和 GPT-Image-2.5 的缓存输入价仅适用于通过 Responses API 生成的图片。'
 
 
-def flagship_prices(lines):
+def flagship_prices(lines, tier='Standard'):
     flagship = between(lines, 'Flagship models', 'Multimodal models')
     tiers = expect(flagship, 'Speed', 'Prices per 1M tokens.')
     if tiers[:1] != ['Standard']:
         raise ValueError('unexpected flagship tier')
-    block = expect(between(tiers, 'Standard', 'Batch'), '### Standard pricing data')
+    block = expect(between(tiers, tier, 'Batch' if tier == 'Standard' else 'Ultrafast'), f'### {tier} pricing data')
     columns = ['Model'] + [f'{ctx} context {field}' for ctx in ('Short', 'Long') for field in COLUMNS]
     wide, rest = table(block, columns)
     narrow, tail = table(rest, ['Model', 'Input', 'Output', 'Cached input'])
@@ -123,7 +123,7 @@ def flagship_prices(lines):
     return short, long
 
 
-def document(markdown, html):
+def document(markdown, html, *, include_fast=False):
     lines = [s.strip() for s in markdown.splitlines() if s.strip()]
     short, long = flagship_prices(lines)
     images, note = image_prices(lines)
@@ -144,18 +144,20 @@ def document(markdown, html):
                                  'context_boundary', 'models')}
     doc.update(format=1, collected_at=datetime.now(timezone.utc).isoformat(), long_context_models=long_prices | long,
                image_models=images, image_price_note=note)
+    if include_fast:
+        doc['fast_models'], doc['fast_long_context_models'] = flagship_prices(lines, 'Fast')
     doc['version'] = content_version(doc)
     validate_document(doc)
     return doc
 
 
-async def collect(*, transport=None):
+async def collect(*, transport=None, include_fast=False):
     async with httpx.AsyncClient(verify=pricing.system_ssl_context(), trust_env=False, follow_redirects=False,
                                  headers={'Cache-Control': 'no-cache'}, timeout=20, transport=transport) as client:
         md = await pricing._read(client, SOURCE + '.md', 'text/markdown', {'text/markdown'}, pricing.MAX_PRICE_BYTES)
         client.cookies.clear()
         html = await pricing._read(client, SOURCE, 'text/html', {'text/html'}, pricing.MAX_PRICE_BYTES)
-    return document(md.decode('utf8'), html.decode('utf8'))
+    return document(md.decode('utf8'), html.decode('utf8'), include_fast=include_fast)
 
 
 def load_key(path):
@@ -183,12 +185,12 @@ def checked_public(key):
 
 def coverage(doc, old):
     issues = []
-    for group, floor in MIN_COUNTS.items():
+    for group, floor in (MIN_COUNTS | ({'fast_models': 20, 'fast_long_context_models': 9} if 'fast_models' in doc else {})).items():
         if len(doc[group]) < floor:
             issues.append(f'{group}: {len(doc[group])} < {floor}')
         if old is None:
             continue
-        before, after = old[group], doc[group]
+        before, after = old.get(group, {}), doc[group]
         missing = before.keys() - after.keys()
         if missing:
             issues.append(f'{group} missing: {", ".join(sorted(missing))}')
@@ -272,7 +274,7 @@ def main(argv=None):
             raise ValueError('output must not replace a key file')
         key = load_key(args.signing_key_file)
         checked_public(key)  # Reject a wrong maintainer key before either network request.
-        doc = asyncio.run(collect())
+        doc = asyncio.run(collect(include_fast=args.output.name == 'openai-tiers.json'))
         changed = publish(args.output, key, doc, confirm_large_changes=args.confirm_large_changes)
     except (ValueError, OSError, httpx.HTTPError) as exc:
         parser.exit(1, f'Price catalog not published: {exc}\n')

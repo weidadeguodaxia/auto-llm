@@ -91,6 +91,43 @@ class QuotaRuntimeTests(AccessApiFixture):
         self.assertEqual((await self.request(tools=tools)).status_code, 409)
         self.assertEqual(len(self.calls), 5)
 
+    async def test_fast_contract_actual_tier_self_quota_and_isolation(self):
+        self.enable()
+        quota_pricing.set_rate(self.usage, 'up-a-sol', {**RATE, 'priority': {**RATE, 'output': '12'}})
+        async def respond(req):
+            payload = json.loads(req.content)
+            self.assertIn(payload['service_tier'], ('priority', 'fast'))
+            if payload.get('stream'):
+                return httpx.Response(200, content=response_event(usage=USAGE, service_tier='default'),
+                                      headers={'content-type':'text/event-stream'})
+            return httpx.Response(200, json={'object':'response','id':'test','status':'completed','output':[],
+                                              'usage':USAGE,'service_tier':'fast','model':'up-a-sol'})
+        self.handler(respond)
+        first = await self.request(service_tier='priority')
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(first.headers['x-codex-primary-window-minutes'], '300')
+        streamed = await self.request(stream=True, service_tier='fast')
+        self.assertEqual(streamed.status_code, 200)
+        self.assertEqual(streamed.headers['x-codex-secondary-window-minutes'], '10080')
+        self.assertEqual(self.rows(), [('settled', '0.000029'), ('settled', AMOUNT)])
+        second = await self.make_key()
+        for token, total in ((self.token, Decimal('0.000038')), (second['api_key'], Decimal(0))):
+            r = await self.client.get('/v1/quota', headers={'Authorization':'Bearer '+token})
+            self.assertEqual(r.status_code, 200, r.text)
+            self.assertEqual(r.headers['cache-control'], 'no-store')
+            self.assertEqual(Decimal(r.json()['windows']['5h']['remaining_usd']), Decimal(25)-total)
+            self.assertEqual(r.json()['inflight_count'], 0)
+        self.assertEqual((await self.client.get('/v1/quota')).status_code, 401)
+        self.ledger.admit(self.key_id, 'in-progress')
+        mine = {'Authorization':'Bearer '+self.token}
+        self.assertEqual((await self.client.get('/v1/quota', headers=mine)).json()['inflight_count'], 1)
+        self.ledger.settle('in-progress', 0)
+        self.ledger.admit(self.key_id, 'unknown')
+        self.ledger.pending('unknown')
+        status = (await self.client.get('/v1/quota', headers={'Authorization':'Bearer '+self.token})).json()
+        self.assertTrue(status['blocked'])
+        self.assertEqual(status['pending_count'], 1)
+
     async def test_disabled_has_no_pricing_or_ledger_dependency_on_requests(self):
         with patch.object(main, '_quota_store', side_effect=AssertionError), patch.object(
                 quota_pricing, 'pricing_document', side_effect=AssertionError):
@@ -128,7 +165,11 @@ class QuotaRuntimeTests(AccessApiFixture):
         # UsageMiddleware has a valid statistics snapshot, which may never be a fallback.
         with patch.object(self.usage, 'prices', return_value={'version': 'test', 'models': {'up-a-sol': RATE}}):
             response = await self.request()
+            self.assertEqual(response.status_code, 422)
             self.assertEqual(response.json()['error']['code'], 'quota_price_unavailable')
+            with self.usage.connect() as db:
+                summary = db.execute('select error_summary from requests order by rowid desc limit 1').fetchone()[0]
+            self.assertIn('quota_price_unavailable', summary)
             with patch.object(quota_pricing, 'pricing_document', side_effect=OSError):
                 self.assertEqual((await self.request(stream=True)).status_code, 503)
         self.assertEqual(self.rows(), [])

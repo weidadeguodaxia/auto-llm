@@ -5,6 +5,7 @@ import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal
 import uuid
+import time
 
 import anyio
 from fastapi import HTTPException
@@ -18,7 +19,21 @@ def _unavailable():
     return HTTPException(503, {"code": "quota_unavailable", "message": "额度服务不可用"})
 
 
+def codex_headers(windows):
+    headers = {}
+    for period, window in windows.items():
+        name, minutes = ('primary', 300) if period == '5h' else ('secondary', 10080)
+        pct = min(Decimal(100), Decimal(window['used_usd']) * 100 / Decimal(window['limit_usd']))
+        prefix = 'x-codex-' + name
+        headers[prefix + '-used-percent'] = str(round(pct, 6))
+        headers[prefix + '-window-minutes'] = str(minutes)
+        if window['expires_at'] is not None:
+            headers[prefix + '-reset-at'] = str(window['expires_at'])
+    return headers
+
+
 def _rejection(error):
+    headers = {}
     message = {"quota_exceeded": "虚拟 Key 额度已用尽", "quota_pending": "虚拟 Key 有请求待核账"}
     detail = {"code": error.code, "message": message.get(error.code, "额度检查未通过")}
     if error.detail is not None:
@@ -27,7 +42,10 @@ def _rejection(error):
             periods = [f"{w['period']} 至 {datetime.fromtimestamp(w['expires_at'], timezone.utc):%Y-%m-%d %H:%M UTC}"
                        for w in error.detail['windows']]
             detail['message'] += '：' + '；'.join(periods)
-    return HTTPException(error.status, detail)
+            exhausted = {w['period']: w for w in error.detail['windows']}
+            headers = codex_headers(exhausted)
+            headers['Retry-After'] = str(max(1, max(w['expires_at'] for w in exhausted.values()) - int(time.time())))
+    return HTTPException(error.status, detail, headers=headers)
 
 
 async def _write(operation):
@@ -72,17 +90,26 @@ class RequestQuota:
         self.rate = None
         self.amount = None  # None is unknown. Zero is a valid, known charge.
         self.admitted = False
+        self.headers = {}
+
+    async def settled_headers(self):
+        try:
+            status = await anyio.to_thread.run_sync(self.ledger.status, self.key_id)
+            return codex_headers(status['windows'])
+        except QuotaError:
+            return {}  # Optional display must never turn a completed response into a retry.
 
     async def admit(self, body):
         def prepare():
             try:
                 document = quota_pricing.pricing_document(self.usage)
                 self.rate = quota_pricing.quote(document, body['model'], body)
-                self.ledger.admit(self.key_id, self.request_id)
+                windows = self.ledger.admit(self.key_id, self.request_id)
                 self.amount = Decimal(0)  # Cancellation while SQLite commits: not sent yet.
                 self.admitted = True
+                self.headers = codex_headers(windows)
             except quota_pricing.QuotaPriceError as error:
-                raise HTTPException(503, {"code": "quota_price_unavailable", "message": str(error)}) from None
+                raise HTTPException(422, {"code": "quota_price_unavailable", "message": str(error)}) from None
             except QuotaError as error:
                 raise _rejection(error) from None
             except Exception:

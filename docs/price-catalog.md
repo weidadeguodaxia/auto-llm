@@ -1,4 +1,4 @@
-# 手动维护 OpenAI Standard 价格目录
+# 手动维护 OpenAI 价格目录
 
 价格有两个发布日期：维护者将官方报价采集、签名后推到 Gitea `main` 即**发布目录**；管理员在「虚拟 Key → 套餐额度」或「使用统计」点击「更新价格快照」才**更新该实例**。没有定时任务；启动、打开管理页、业务请求、额度检查都不联网查价格。
 
@@ -8,15 +8,17 @@
 
    ```sh
    .venv/bin/python scripts/update_price_catalog.py \
-     --output prices/openai-standard.json --signing-key-file "$SIGNING_KEY_FILE"
+     --output backend/openai-tiers.json --signing-key-file "$SIGNING_KEY_FILE"
    ```
 
-2. 检查变更摘要和 `git diff -- prices/openai-standard.json`，与 OpenAI 官方报价核对单位、服务等级、短长上下文边界、图像模态、缓存优惠条件。没有报价的字段保留 `null`，不当成零。页面结构变化、型号意外消失或价格跳变时，先人工核实，不要清空、手改签名或发布不完整目录。确认是官方变更后，才能加 `--confirm-large-changes` 重新生成；此选项不跳过验签、结构或时间校验。价格内容不变时会显示 `unchanged`，无需提交。
-3. 纯数据更新只提交 `prices/openai-standard.json`，推到 Gitea 的 `main` 即可；无需新分支、应用版本、标签、Release 或重启。业务实例只读固定地址 `https://gitea.ddww.tech/guoyi/auto-llm/raw/branch/main/prices/openai-standard.json`，不需要 Gitea Token。
+2. 检查变更摘要和 `git diff -- backend/openai-tiers.json`，与 OpenAI 官方报价核对单位、服务等级、短长上下文边界、图像模态、缓存优惠条件。没有报价的字段保留 `null`，不当成零。页面结构变化、型号意外消失或价格跳变时，先人工核实，不要清空、手改签名或发布不完整目录。确认是官方变更后，才能加 `--confirm-large-changes` 重新生成；此选项不跳过验签、结构或时间校验。价格内容不变时会显示 `unchanged`，无需提交。
+3. 纯数据更新只提交 `backend/openai-tiers.json`，推到 Gitea 的 `main` 即可；无需新分支、应用版本、标签、Release 或重启。业务实例只读固定地址 `https://gitea.ddww.tech/guoyi/auto-llm/raw/branch/main/backend/openai-tiers.json`，不需要 Gitea Token。
 4. 需要立刻应用时，用管理页手动更新。核对版本和本机同步时间；重复同步同一版本只刷新本机同步时间。同步不启用套餐额度，不追溯已结算请求。
 
 ## 范围与校验
 
-- 官方来源为 `https://developers.openai.com/api/docs/pricing` 的 Standard 报价。文本包含标准短档、官方明确给出的长档及分时写缓存价格；生图包含文本/图像的输入、缓存读取、输出。不是 Batch、Priority 等全部服务等级的总价表，不推算每张图片的价格。
+- 官方来源为 `https://developers.openai.com/api/docs/pricing` 的 Standard 与 Fast 报价。文本包含标准短档、官方明确给出的长档及分时写缓存价格；生图包含文本/图像的输入、缓存读取、输出。同时包含官方 Fast 区段明确列出的短、长档文本价；不含 Batch、Flex、Ultrafast，不推算每张图片的价格。
 - `document.version` 标识价格内容；`collected_at` 为维护端采集时间，不是 OpenAI 公布的调价生效时间。`synced_at` 由各实例成功同步时生成，不受远端指定。
 - 程序内置本项目发布公钥；价格签名采用独立消息前缀，与应用更新签名不互通。不接受由响应提供的公钥。网络、签名、结构、倒退或同时间冲突失败都保留上一快照。官方日后移除的报价若需更正，发布具有新采集时间的经核实目录，不回推旧文件。
+
+旧版程序继续读取独立的 prices/openai-standard.json。新版维护命令须指定 backend/openai-tiers.json；程序包带有同一签名文件用于旧 Standard 快照的 Fast 补充。

@@ -49,8 +49,15 @@ def rates(usage):
 def set_rate(usage, model, rate):
     if not model or model.strip() != model or len(model) > 200 or not model.isprintable():
         raise QuotaPriceError('上游模型名称无效')
-    document = json.dumps(validate_rate(rate)) if rate is not None else None
+    base = validate_rate(rate) if rate is not None else None
+    fast = validate_rate(rate['priority']) if rate and rate.get('priority') is not None else None
     def write(db):
+        document = None
+        if base is not None:
+            previous = db.execute('SELECT document FROM quota_rates WHERE model=?', (model,)).fetchone()
+            carry = (json.loads(previous[0]).get('priority') if previous else None) if 'priority' not in rate else fast
+            document = json.dumps({**base, **({'priority': carry} if carry is not None else {})})
+
         if document is None:
             db.execute('DELETE FROM quota_rates WHERE model=?', (model,))
         else:
@@ -111,7 +118,21 @@ _HOSTED = {'image_generation', 'web_search', 'web_search_preview', 'file_search'
 
 def quote(document, upstream_model, body):
     rate = model_rate(document, upstream_model)
-    if body.get('service_tier', 'default') not in _STANDARD:
+    tier = body.get('service_tier', 'default')
+    if tier in ('priority', 'fast'):
+        from backend.price_feed import fast_prices
+        prices = fast_prices(document)
+        fast_doc = {**prices, 'models': prices.get('fast_models', {}),
+                    'long_context_models': prices.get('fast_long_context_models', {}), 'image_models': {},
+                    'contract_rates': {k: v['priority'] for k, v in document.get('contract_rates', {}).items()
+                                       if 'priority' in v}}
+        if rate.get('kind') == 'image':
+            raise QuotaPriceError('生图模型未配置 Fast 费率')
+        try:
+            rate['fast'] = model_rate(fast_doc, upstream_model)
+        except QuotaPriceError:
+            raise QuotaPriceError('该模型未配置 Fast 费率') from None
+    elif tier not in _STANDARD:
         raise QuotaPriceError('当前费率不支持此服务等级')
     is_image = rate.get('kind') == 'image'
     media = _MEDIA - {'input_image', 'image_url'} if is_image else _MEDIA
@@ -249,7 +270,11 @@ def charge(rate, upstream_response_body):
     response = upstream_response_body
     if isinstance(response, dict) and response.get('object') != 'response' and 'response' in response:
         response = response['response']
-    if not isinstance(response, dict) or response.get('service_tier', 'default') not in _STANDARD:
+    actual = response.get('service_tier') if isinstance(response, dict) else None
+    if actual in ('fast', 'priority') and 'fast' in rate:
+        rate = {**rate['fast'], **({'image_tool': rate['image_tool']} if 'image_tool' in rate else {})}
+    elif (not isinstance(response, dict) or ('fast' in rate and actual not in ('standard', 'default'))
+          or response.get('service_tier', 'default') not in _STANDARD):
         raise QuotaPriceError('实际响应费率无法确定')
     usage = response.get('usage')
     if not isinstance(usage, dict):

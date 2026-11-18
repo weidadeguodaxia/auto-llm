@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from backend import quota_pricing as pricing
 from backend.access_store import AccessStoreError
 from backend.quota import QuotaError
+from backend.price_feed import display_prices
 
 
 class Input(BaseModel):
@@ -40,11 +41,15 @@ class Reconciliation(Input):
 RateValue = Annotated[Decimal, Field(ge=0, le=1000000, decimal_places=6)]
 
 
-class Rate(Input):
+class TextRate(Input):
     input: RateValue
     cached_input: RateValue | None
     cache_write: RateValue | None = None
     output: RateValue
+
+
+class Rate(TextRate):
+    priority: TextRate | None = None
 
 
 class Enable(Input):
@@ -65,6 +70,23 @@ def errors():
         raise HTTPException(422, str(error)) from None
     except (AccessStoreError, sqlite3.Error, OSError):
         raise HTTPException(503, '额度或授权存储暂不可用') from None
+
+
+def own_quota(usage_store, quota_store, key_id):
+    from backend.quota_runtime import codex_headers
+    with errors():
+        if not pricing.enabled(usage_store().path):
+            return {'enabled': False, 'windows': {}}, {}
+        status = quota_store().status(key_id)
+        windows = status['windows']
+        blocked = bool(status['pending_count'])
+        for window in windows.values():
+            limit, used = Decimal(window['limit_usd']), Decimal(window['used_usd'])
+            remaining = max(Decimal(0), limit - used)
+            blocked |= remaining == 0
+            window.update(remaining_usd=str(remaining), remaining_percent=float(100 * remaining / limit))
+        return {'enabled': True, 'currency': 'USD', 'blocked': blocked, 'windows': windows,
+                'inflight_count': status['inflight_count'], 'pending_count': status['pending_count']}, codex_headers(windows)
 
 
 def build_router(main):
@@ -107,10 +129,11 @@ def build_router(main):
         with errors(), main._access_config_lock:
             usage, store = main._usage_store(), main._quota_store()
             rows = keys()
-            official = pricing.pricing_document(usage)
+            official = display_prices(pricing.pricing_document(usage))
             has_usable_rate, missing, required_missing = coverage(official, rows)
             return {'official_prices': {k: official.get(k, {} if k.endswith('models') else None) for k in (
-                        'synced_at', 'collected_at', 'version', 'models', 'long_context_models', 'image_models', 'image_price_note')},
+                        'synced_at', 'collected_at', 'version', 'models', 'long_context_models', 'image_models', 'image_price_note',
+                        'fast_models', 'fast_long_context_models', 'fast_collected_at')},
                     'enabled': pricing.enabled(usage.path), 'missing_models': sorted(missing),
                     'has_usable_rate': has_usable_rate, 'unsupported_billing_models': [],
                     'required_missing_models': sorted(required_missing), 'plans': store.plans(),
@@ -174,7 +197,7 @@ def build_router(main):
     @router.put('/rates/{model:path}')
     def set_rate(model: str, payload: Rate):
         with errors(), main._access_config_lock:
-            pricing.set_rate(main._usage_store(), model, payload.model_dump())
+            pricing.set_rate(main._usage_store(), model, payload.model_dump(exclude_unset=True))
             return {'ok': True}
 
     @router.delete('/rates/{model:path}')

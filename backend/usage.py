@@ -200,13 +200,14 @@ class UsageCapture:
         tools = body.get("tools")
         dedicated = name in document.get("image_models", {})
         tool = isinstance(tools, list) and any(isinstance(t, dict) and t.get("type") == "image_generation" for t in tools)
-        if not dedicated and not tool:
+        fast = body.get('service_tier') in ('fast', 'priority')
+        if not dedicated and not tool and not fast:
             return  # Ordinary text statistics keep their existing estimation rules.
         self.fields["price_version"] = document.get("version")
         if not dedicated and name not in document.get("models", {}):
             self.fields["cost_note"] = "缺少主模型官方文本价格，无法估算含生图工具的请求"
             return
-        self.fields["cost_note"] = "图像计费条件不满足，无法估价"
+        self.fields["cost_note"] = "Fast 费率或计费条件不满足，无法估价" if fast else "图像计费条件不满足，无法估价"
         try:
             self.image_rate = quote(document, model, body)
         except QuotaPriceError:
@@ -214,7 +215,7 @@ class UsageCapture:
         except Exception:
             logger.warning("usage_image_quote_unavailable")
             return
-        self.fields["cost_note"] = "缺少可核对的图像终止用量，无法估价"
+        self.fields["cost_note"] = "缺少可核对的 Fast 终止用量或实际等级，无法估价" if fast else "缺少可核对的图像终止用量，无法估价"
 
     def request(self, payload):
         self.fields.update(requested_model=clean(payload.model), request_type="stream" if payload.stream else "sync")
@@ -275,7 +276,8 @@ class UsageCapture:
         except Exception:
             logger.warning("usage_image_charge_unavailable")
             return
-        self.fields["cost_note"] = "按官方图像及适用的文本 Token 价格估算（USD），非上游账单"
+        self.fields["cost_note"] = ("按实际服务等级及官方 Token 价格估算（USD），非上游账单" if "fast" in rate
+                                    else "按官方图像及适用的文本 Token 价格估算（USD），非上游账单")
 
     def read_usage(self, usage):
         inp = usage.get("input_tokens", usage.get("prompt_tokens"))

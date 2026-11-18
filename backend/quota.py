@@ -164,8 +164,9 @@ class QuotaStore:
         windows = {p: dict(used_usd=active[p]['used_usd'] if p in active else '0',
                            limit_usd=plan['limit_' + p + '_usd'],
                            expires_at=active[p]['expires_at'] if p in active else None) for p in PERIODS}
-        count = db.execute("SELECT COUNT(*) FROM quota_requests WHERE key_id=? AND state='pending'", (key_id,)).fetchone()[0]
-        return dict(key_id=key_id, plan_id=assigned, effective_plan_id=plan['id'], windows=windows, pending_count=count), active
+        counts = dict(db.execute("SELECT state,count(*) FROM quota_requests WHERE key_id=? AND state IN ('pending','inflight') GROUP BY state", (key_id,)))
+        return dict(key_id=key_id, plan_id=assigned, effective_plan_id=plan['id'], windows=windows, pending_count=counts.get('pending', 0),
+                    inflight_count=counts.get('inflight', 0)), active
 
     def status(self, key_id):
         with self._transaction() as db:
@@ -218,11 +219,13 @@ class QuotaStore:
                 if period in active:
                     ids[period] = active[period]['id']
                 else:
+                    status['windows'][period]['expires_at'] = now + seconds
                     db.execute('UPDATE quota_windows SET active=0 WHERE key_id=? AND period=? AND active=1', (key_id, period))
                     ids[period] = db.execute('INSERT INTO quota_windows(key_id,period,expires_at,used_usd,active) '
                                              "VALUES(?,?,?,'0',1)", (key_id, period, now + seconds)).lastrowid
             db.execute("INSERT INTO quota_requests VALUES(?,?,?,?,?,'inflight',NULL)",
                        (request_id, key_id, now, ids['5h'], ids['7d']))
+            return status['windows']
 
     def reset(self, key_id, period, reason, actor):
         if period not in PERIODS:

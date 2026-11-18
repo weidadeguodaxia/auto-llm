@@ -23,8 +23,12 @@ def _canonical(obj):
     return json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=False, allow_nan=False).encode('utf8')
 
 
+def sections(doc):
+    return CONTENT + (('fast_models', 'fast_long_context_models') if 'fast_models' in doc else ())
+
+
 def content_version(doc):
-    return hashlib.sha256(_canonical({k: doc[k] for k in CONTENT})).hexdigest()
+    return hashlib.sha256(_canonical({k: doc[k] for k in sections(doc)})).hexdigest()
 
 
 def signing_bytes(doc):
@@ -49,16 +53,16 @@ def _rates(row, fields, required):
 
 
 def validate_document(doc):
-    _keys(doc, set(FIXED) | set(CONTENT) | {'version', 'collected_at'})
+    _keys(doc, set(FIXED) | set(sections(doc)) | {'version', 'collected_at'})
     _require(all(type(doc[k]) is type(v) and doc[k] == v for k, v in FIXED.items()))
     t = doc['collected_at']
     _require(isinstance(t, str) and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|\+00:00)', t))
     _require(datetime.fromisoformat(t.replace('Z', '+00:00')).utcoffset() == timedelta(0))
     note = doc['image_price_note']
     _require(isinstance(note, str) and 0 < len(note.strip()) <= 1000)
-    for group in CONTENT[:3]:
+    for group in (k for k in sections(doc) if k != 'image_price_note'):
         rows = doc[group]
-        _require(type(rows) is dict and len(rows) <= 5000 and (rows or group == 'long_context_models'))
+        _require(type(rows) is dict and len(rows) <= 5000 and (rows or group.endswith('long_context_models')))
         for model, row in rows.items():
             _require(isinstance(model, str) and re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,199}', model))
             if group == 'image_models':
@@ -68,6 +72,8 @@ def validate_document(doc):
             else:
                 _rates(row, TEXT, {'input', 'output'})
                 _require(row['cache_write'] == row['cache_write_30m'])
+    if 'fast_models' in doc:
+        _require(doc['fast_long_context_models'].keys() <= doc['fast_models'].keys() <= doc['models'].keys())
     short = doc['models'].keys()
     _require(doc['long_context_models'].keys() <= short and short.isdisjoint(doc['image_models']))
     _require(doc['version'] == content_version(doc))

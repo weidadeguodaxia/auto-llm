@@ -4,8 +4,8 @@ managed 模式下，在「虚拟 Key → 套餐额度」管理。**更新程序�
 
 ## 首次启用
 
-1. 点击「更新价格快照」，从 Gitea 获取已发布的 OpenAI Standard 价格目录。可分别查看文本价、图像价、官方采集时间与本机同步时间；打开页面或检查额度不会联网。已收录且具备有效分项报价的生图模型可以放行，不需要填写文本约定价。同步失败保留上一版，官方价优先。未命中的真实**上游模型名**可录入双方确认的文本费率；不要给名称相似的型号猜价格，也不要为了通过检查而填 0。费率为美元/百万 token。
-2. 核对实际业务支持的类型。无适用费率、非标准服务等级或已知不支持的多模态/托管工具请求在业务出站前拒绝；官方文本报价不能当作全模态账单。可选但未定价的直接模型也会被拒绝。先覆盖已启用自动优选策略的所有候选；检查通过不代表真实上游一定返回完整用量。
+1. 点击「更新价格快照」，从 Gitea 获取已发布的 OpenAI Standard 和 Fast 文本价及 Standard 生图价目录。可分别查看文本价、图像价、官方采集时间与本机同步时间；打开页面或检查额度不会联网。已收录且具备有效分项报价的生图模型可以放行，不需要填写文本约定价。同步失败保留上一版，官方价优先。未命中的真实**上游模型名**可录入双方确认的文本费率；不要给名称相似的型号猜价格，也不要为了通过检查而填 0。费率为美元/百万 token。
+2. 核对实际业务支持的类型。无适用费率、尚未支持的服务等级或已知不支持的多模态/托管工具请求在业务出站前拒绝；官方文本报价不能当作全模态账单。可选但未定价的直接模型也会被拒绝。先覆盖已启用自动优选策略的所有候选；检查通过不代表真实上游一定返回完整用量。
 3. 按需增改套餐、给 Key 指定套餐，再确认「开启全局额度拦截」。此为一次性操作，覆盖直接模型、自动优选和工具续轮。启用后缺价、账本不可读不会退回不限额；`GET /v1/models`、管理员测试和分类器自身费用不扣这两项额度。
 
 ## 生图如何结算
@@ -29,3 +29,28 @@ managed 模式下，在「虚拟 Key → 套餐额度」管理。**更新程序�
 使用统计库向前迁移到 usage schema v3；套餐、分配、周期、每笔结算及审计与可清理的统计明细分开。清空或自动修剪统计不清空账本。账本按请求增长，请关注 SQLite 文件及可用磁盘；禁止多 worker 并行执行启动恢复。没有后台自动对账或自动扣款，不对真实上游账单作保证。
 
 管理接口位于 `/api/quota`：GET 获取配置、Key 状态、官方与补充费率；`/plans` 增改删套餐，`/keys/{id}/plan` 分配，`/keys/{id}/reset` 重置，`/keys/{id}/pending`、`/reconcile`、`/audit` 查询和核账，`/rates/{model}` 维护未匹配模型费率。`POST /api/quota/enable` 需 `{"confirm":true}`。官方同步复用 `POST /api/usage/prices/sync`，无业务模型调用。默认套餐、仍被现有 Key 引用的套餐不能删除。
+
+## Fast / Priority 与 Codex
+
+普通档与 Fast 档分别使用明确的模型费率，支持 Responses 请求中的 `fast` 和 `priority`，原值透传。已有 Standard 快照的实例升级后，可直接使用程序随附并验签的 Fast 价表；以后按原流程手动同步新版目录。只收录官方明确报价的旗舰文本模型，不把 Standard 价格乘倍率。约定价可通过管理员费率接口随普通价传入可选的 `priority: {input, output, cached_input, cache_write}`；已有约定 Fast 价在普通价更新时保留，显式 null 删除。官方价优先。请求发出前同时固定 Standard 和 Fast 价格；以最终响应的实际档位结算，包括 Fast 降为 default，Fast 请求未回报可识别档位则待核账。图片输入、未支持的托管工具不会因启用 Fast 而忽略计费限制。
+
+已知不能计价的组合返回 422 `quota_price_unavailable`（错误摘要保留具体原因）；额度用尽返回 429 `quota_exceeded` 和 Retry-After，待核账返回 409。临时账本故障仍返回 503。
+
+### 查看自己的剩余额度
+
+在生产入口 `GET https://auto-llm.ddww.tech/v1/quota` 使用与模型请求相同的 Bearer 虚拟 Key。接口只读，不调用模型、不需要管理员登录、不可指定其他 Key。启用后返回两个窗口的 limit_usd、used_usd、remaining_usd、remaining_percent、expires_at（Unix 秒，尚未开始为 null），以及 inflight_count、pending_count、blocked。未启用时返回 enabled=false 和空 windows。金额以已结算用量为准，不包含在途和待核账金额。
+
+业务响应提供 `x-codex-primary-*`（300 分钟）、`x-codex-secondary-*`（10080 分钟）的 used-percent、window-minutes、reset-at。流式头是请求放行时的快照，非流式成功响应为结算后的快照。响应头供客户端使用；不能保证所有桌面版本或 API Key 模式会在账户额度面板绘制。这里的额度属于 AutoLLM，不是 ChatGPT 订阅或上游账户余额。
+
+### 在对话里询问额度
+
+可选：在运行 Codex 的机器安装仓库的 `scripts/codex_quota_mcp.py`（Python 3，无需安装依赖）。将**与当前 AutoLLM provider 相同**的虚拟 Key 通过客户端进程环境 `AUTO_LLM_VIRTUAL_KEY` 提供，不放入提示词或仓库。示例 Codex 配置（路径按实际安装位置调整）：
+
+```toml
+[mcp_servers.autollm_quota]
+command = "python3"
+args = ["/opt/lion/auto-llm/scripts/codex_quota_mcp.py"]
+env_vars = ["AUTO_LLM_VIRTUAL_KEY"]
+```
+
+连接后可问“我的 AutoLLM 套餐还剩多少？”。该工具只查询本 Key，默认连接正式 HTTPS 地址，不跟随重定向。多个 provider/Key 的环境中需显式选择对应的环境凭据，工具不能自行读取 Codex 的密钥库。

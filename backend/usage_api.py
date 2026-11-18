@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 import sqlite3
+from backend.price_feed import display_prices
 import time
 from typing import Literal
 
@@ -47,7 +48,7 @@ def build_usage_router(main):
     @router.get("/prices")
     def prices():
         try:
-            return {"prices": main._usage_store().prices()}
+            return {"prices": display_prices(main._usage_store().prices())}
         except (OSError, sqlite3.Error, ValueError):
             raise HTTPException(503, "价格存储暂不可用") from None
 

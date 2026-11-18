@@ -9,7 +9,7 @@ type KeyQuota = { key_id: string; key_name: string; plan_id: string | null; effe
 const rateLabels = { input: "输入", cached_input: "缓存读取", cache_write: "缓存写入", output: "输出" } as const;
 type RateField = keyof typeof rateLabels;
 const rateFields = Object.keys(rateLabels) as RateField[];
-type Rate = { model: string; input: string; cached_input: string | null; cache_write: string | null; output: string };
+type Rate = { model: string; priority?: Record<RateField, string | null>; input: string; cached_input: string | null; cache_write: string | null; output: string };
 const officialLabels = { input: "输入", cached_input: "缓存读取", cache_write_30m: "缓存写入（30 分钟）", cache_write_12h: "缓存写入（12 小时）", output: "输出" } as const;
 type OfficialField = keyof typeof officialLabels;
 const officialFields = Object.keys(officialLabels) as OfficialField[];
@@ -18,6 +18,8 @@ type ModalityRate = Partial<Record<"input" | "cached_input" | "output", number |
 export type OfficialPrices = {
   synced_at: string | null; collected_at?: string | null; version?: string | null;
   models: Record<string, OfficialRate>; long_context_models?: Record<string, OfficialRate>;
+  fast_models?: Record<string, OfficialRate>; fast_long_context_models?: Record<string, OfficialRate>;
+  fast_collected_at?: string;
   image_models?: Record<string, { text?: ModalityRate; image?: ModalityRate }>; image_price_note?: string | null;
 };
 function officialPrice(row: OfficialRate, field: OfficialField) {
@@ -136,15 +138,18 @@ export function PriceSnapshotInfo({ prices }: { prices: OfficialPrices | null })
 
 export function PriceTables({ prices }: { prices: OfficialPrices }) {
   const [long, setLong] = useState(false);
-  const models = Object.entries(long ? prices.long_context_models ?? {} : prices.models);
+  const [fast, setFast] = useState(false);
+  const models = Object.entries(fast ? (long ? prices.fast_long_context_models : prices.fast_models) ?? {}
+    : long ? prices.long_context_models ?? {} : prices.models);
   const images = Object.entries(prices.image_models ?? {});
   return <>
-    <h3>Standard 文本价格</h3><label>输入长度<select aria-label="输入长度" value={long ? "long" : "short"} onChange={e => setLong(e.target.value === "long")}><option value="short">不超过 272,000 token</option><option value="long">超过 272,000 token</option></select></label>
+    <h3>{fast ? "Fast" : "Standard"} 文本价格</h3><label>服务等级<select value={fast ? "fast" : "standard"} onChange={e => setFast(e.target.value === "fast")}><option value="standard">Standard</option><option value="fast">Fast / Priority</option></select></label>
+    {fast && prices.fast_collected_at && <p>Fast 价格采集时间：{snapshotTime(prices.fast_collected_at, "未提供")}</p>}<label>输入长度<select aria-label="输入长度" value={long ? "long" : "short"} onChange={e => setLong(e.target.value === "long")}><option value="short">不超过 272,000 token</option><option value="long">超过 272,000 token</option></select></label>
     {!models.length ? <p>暂无此区间的官方价格。</p> : <div className="quota-windows"><table>
       <caption>文本价格（美元 / 百万 token）</caption><thead><tr><th>模型</th>{officialFields.map(f => <th key={f}>{officialLabels[f]}</th>)}</tr></thead>
       <tbody>{models.map(([name, row]) => <tr key={name}><th scope="row">{name}</th>{officialFields.map(f => <td key={f}>{officialPrice(row, f)}</td>)}</tr>)}</tbody>
     </table></div>}
-    {images.length > 0 && <div className="quota-windows"><table>
+    {!fast && images.length > 0 && <div className="quota-windows"><table>
       <caption>图像报价（按模态分项，美元 / 百万 token）</caption>
       <thead><tr><th>模型</th><th>模态</th><th>输入</th><th>缓存读取</th><th>输出</th></tr></thead>
       <tbody>{images.flatMap(([name, row]) => (["text", "image"] as const).map(modality =>
@@ -152,7 +157,7 @@ export function PriceTables({ prices }: { prices: OfficialPrices }) {
           {(["input", "cached_input", "output"] as const).map(f => <td key={f}>{row[modality]?.[f] == null ? "—" : `$${row[modality]?.[f]}`}</td>)}
         </tr>))}</tbody>
     </table></div>}
-    {prices.image_price_note && <p className="muted image-price-note">{prices.image_price_note}</p>}
+    {!fast && prices.image_price_note && <p className="muted image-price-note">{prices.image_price_note}</p>}
   </>;
 }
 
@@ -175,15 +180,19 @@ function PlanEditor({ plan, write }: { plan?: Plan; write: Write }) {
 
 function RateEditor({ rate, rates, write }: { rate?: Rate; rates: Rate[]; write: Write }) {
   const [model, setModel] = useState(rate?.model ?? "");
+  const [useFast, setUseFast] = useState(Boolean(rate?.priority));
   const duplicate = !rate && rates.some(r => r.model === model.trim());
   return <form onSubmit={e => {
     e.preventDefault(); const fields = new FormData(e.currentTarget);
     if (duplicate || !model.trim()) return;
     const body = Object.fromEntries(rateFields.map(f => [f, fields.get(f) || null]));
-    void write(resource("rates", model.trim()), "PUT", body, "模型费率已保存。");
+    const priority = useFast ? Object.fromEntries(rateFields.map(f => [f, fields.get("fast-" + f) || null])) : null;
+    void write(resource("rates", model.trim()), "PUT", useFast || rate?.priority ? { ...body, priority } : body, "模型费率已保存。");
   }}><p className="muted">单位：美元 / 百万 token。缓存读取和缓存写入可留空。</p>
     <label>模型名称<input required maxLength={200} readOnly={!!rate} value={model} onChange={e => setModel(e.target.value)} /></label>
     <div className="quota-fields">{rateFields.map(f => <Amount key={f} name={f} label={rateLabels[f]} value={rate?.[f]} optional={f === "cache_write" || f === "cached_input"} />)}</div>
+    <label><input type="checkbox" checked={useFast} onChange={e => setUseFast(e.target.checked)} />设置 Fast / Priority 约定价</label>
+    {useFast && <div className="quota-fields">{rateFields.map(f => <Amount key={f} name={"fast-" + f} label={"Fast " + rateLabels[f]} value={rate?.priority?.[f]} optional={f === "cache_write" || f === "cached_input"} />)}</div>}
     {duplicate && <p className="quota-warning">模型已有费率，请从列表选择后编辑。</p>}
     <div className="quota-actions"><button disabled={!model.trim() || duplicate}>保存费率</button>{rate && <button type="button" className="danger-button" onClick={() => {
       if (window.confirm(`删除「${rate.model}」的约定价？若无可用官方价格，该模型的请求可能被拦截。`)) void write(resource("rates", rate.model), "DELETE", {}, "模型费率已删除。");

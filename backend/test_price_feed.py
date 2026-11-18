@@ -43,7 +43,7 @@ class FeedTests(unittest.IsolatedAsyncioTestCase):
     async def fetch(self, response):
         def handler(request):
             self.calls.append(request)
-            self.assertEqual(str(request.url), "https://gitea.ddww.tech/guoyi/auto-llm/raw/branch/main/prices/openai-standard.json")
+            self.assertEqual(str(request.url), "https://gitea.ddww.tech/guoyi/auto-llm/raw/branch/main/backend/openai-tiers.json")
             self.assertEqual(request.method, "GET")
             self.assertFalse({"authorization", "cookie", "proxy-authorization", "x-api-key"} & request.headers.keys())
             self.assertEqual(request.headers["accept-encoding"], "identity")

@@ -11,6 +11,23 @@ DOC = {'models': {'text-a': {**RATE, 'cache_write_30m': '3', 'cache_write_12h': 
 
 
 class QuotaPriceTests(TestCase):
+    def test_signed_fast_tariff_short_long_fallback_and_missing_tier(self):
+        from backend.price_feed import bundled_prices
+        doc = bundled_prices()
+        rate = quote(doc, 'gpt-6.2-astra', {'service_tier':'priority'})
+        def response(n, tier):
+            return {'service_tier':tier, 'usage':{'input_tokens':n,'output_tokens':0,
+                                                  'input_tokens_details':{'cached_tokens':0}}}
+        # Compare the selected official rows instead of baking mutable price literals into tests.
+        for n, tier, table in ((1000,'priority','fast_models'), (272001,'fast','fast_long_context_models'),
+                               (1000,'default','models')):
+            self.assertEqual(charge(rate, response(n,tier)),
+                             n*Decimal(str(doc[table]['gpt-6.2-astra']['input']))/1_000_000)
+        for tier in (None, 'auto', 'ultrafast'):
+            with self.assertRaises(QuotaPriceError): charge(rate, response(1000,tier))
+        missing = response(1,'fast');del missing['service_tier']
+        with self.assertRaises(QuotaPriceError): charge(rate, missing)
+
     def test_image_price_is_not_a_text_contract(self):
         from backend.pricing import estimate
         image = 'gpt-image-2.6-sunburst'

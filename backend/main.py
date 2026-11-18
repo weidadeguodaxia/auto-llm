@@ -513,6 +513,9 @@ async def usage_http_error(request: Request, exc: HTTPException) -> JSONResponse
     capture = getattr(request.state, "usage_capture", None)
     if capture is not None:
         detail = exc.detail if isinstance(exc.detail, str) else "请求参数或授权检查未通过"
+        if isinstance(exc.detail, dict) and exc.detail.get("code") in {
+                "quota_price_unavailable", "quota_unavailable", "quota_exceeded", "quota_pending", "quota_storage"}:
+            detail = f"{exc.detail['code']}：{exc.detail['message']}"
         capture.fields["error_summary"] = clean(f"HTTP {exc.status_code}：{detail}", 4096)
         if exc.status_code == 499:
             capture.fields["outcome"] = "cancelled"
@@ -1154,6 +1157,20 @@ async def route_preview(payload: PreviewRequest, request: Request) -> dict[str, 
         raise
 
 
+@app.get("/v1/quota")
+def my_quota(request: Request):
+    if SECURITY.settings.mode != "managed":
+        raise HTTPException(404, "仅 managed 虚拟 Key 可查询额度")
+    supplied = SECURITY.proxy_context(request)
+    try:
+        key = _access_store().authenticate(supplied.api_key)
+    except AccessStoreError as error:
+        raise _access_failure(error) from None
+    from backend.quota_api import own_quota
+    value, headers = own_quota(_usage_store, _quota_store, key["id"])
+    return JSONResponse(value, headers={**headers, "Cache-Control": "no-store"})
+
+
 @app.get("/v1/models")
 async def list_models(request: Request, policy: str | None = None) -> dict[str, Any]:
     if SECURITY.settings.mode == "managed":
@@ -1444,6 +1461,8 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
             upstream._decoder.usage_capture = capture
             upstream._decoder.route_capture = route_capture
             response = ManagedStreamingResponse(upstream, observation)
+            if quota is not None:
+                response.headers.update(quota.headers)
             handed_off = True
             return response
         result = await proxy.create_response(base_url, api_key, body, payload.model, quota=quota)
@@ -1464,7 +1483,7 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
         observation.outcome = result.body["status"]
         observation.error_code = "upstream_error" if result.body.get("error") is not None else None
     return JSONResponse(status_code=result.status_code, content=result.body,
-                        headers={**result.headers, "Cache-Control": "no-store"})
+                        headers={**result.headers, **(await quota.settled_headers() if quota is not None else {}), "Cache-Control": "no-store"})
 
 
 async def _route_for_request(payload: PreviewRequest, request: Request) -> dict[str, Any]:
