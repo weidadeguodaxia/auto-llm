@@ -1,6 +1,6 @@
 .quota-panel { margin-bottom: 20px; }
 .quota-panel summary { cursor: pointer; font-weight: 600; width: fit-content; }
-.quota-content { padding-top: 20px; }
+.quota-content { padding-top: 0; }
 .quota-content p { font-size: 13px; line-height: 1.7; margin: 10px 0; overflow-wrap: anywhere; }
 .quota-content .section-heading { margin: 8px 0; flex-wrap: wrap; }
 .quota-controls { min-width: 0; margin: 0; padding: 0; border: 0; }

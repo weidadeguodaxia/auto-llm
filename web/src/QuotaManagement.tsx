@@ -3,9 +3,9 @@ import { api, ApiError } from "./types";
 import "./quota.css";
 
 type Period = "5h" | "7d";
-type Plan = { id: string; name: string; limit_5h_usd: string | null; limit_7d_usd: string | null };
-type WindowUsage = { used_usd: string; limit_usd: string | null; expires_at: number | null };
-type KeyQuota = { key_id: string; key_name: string; plan_id: string | null; effective_plan_id: string; windows: Record<Period, WindowUsage>; pending_count: number };
+export type Plan = { id: string; name: string; limit_5h_usd: string | null; limit_7d_usd: string | null };
+export type WindowUsage = { used_usd: string; limit_usd: string | null; expires_at: number | null };
+export type KeyQuota = { key_id: string; key_name: string; plan_id: string | null; effective_plan_id: string; windows: Record<Period, WindowUsage>; pending_count: number };
 const rateLabels = { input: "输入", cached_input: "缓存读取", cache_write: "缓存写入", output: "输出" } as const;
 type RateField = keyof typeof rateLabels;
 const rateFields = Object.keys(rateLabels) as RateField[];
@@ -37,11 +37,10 @@ const usd = (value: string | null) => value === null ? "不限额" : `$${value}`
 const localTime = (seconds: number) => new Date(seconds * 1000).toLocaleString();
 
 export default function QuotaManagement() {
-  const [visited, setVisited] = useState(false);
-  return <details className="panel quota-panel" onToggle={e => { if (e.currentTarget.open) setVisited(true); }}>
-    <summary>套餐额度</summary>
-    {visited && <QuotaWorkspace />}
-  </details>;
+  return <div className="quota-page">
+    <div className="page-title"><div><h1>套餐额度</h1><p>管理套餐、Key 额度和模型费率。</p></div></div>
+    <section className="panel settings-panel quota-panel"><QuotaWorkspace /></section>
+  </div>;
 }
 
 function QuotaWorkspace() {

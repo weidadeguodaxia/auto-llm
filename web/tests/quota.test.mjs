@@ -2,7 +2,7 @@
 // NODE_PATH may point at an existing offline Playwright installation.) No server is started.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
@@ -24,11 +24,15 @@ const key = { key_id: keyId, key_name: '甲', plan_id: null, effective_plan_id: 
 } };
 const initial = { plans: [plan], keys: [key, { ...key, key_id: 'key-b', key_name: '乙' }], rates: [], enabled: false, has_usable_rate: false,
   missing_models: ['candidate', 'unused'], required_missing_models: ['candidate'], official_prices: { synced_at: null, models: {} } };
-async function setup(t, { width = 1100 } = {}) {
+async function setup(t, { width = 1100, credentials = false } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 }, serviceWorkers: 'block' });
   page.setDefaultTimeout(4500);
   const errors = [], writes = [], reads = [], data = structuredClone(initial);
   const handlers = new Map();
+  const access = { revision: 1, providers: credentials ? [{ id: 'provider-a', name: '测试服务商', type: 'openai', base_url: 'https://synthetic.invalid/v1', enabled: true, api_key_configured: true, model_whitelist: [] }] : [], virtual_keys: credentials ? [
+    { id: 'key-a', name: '开发凭证', provider_ids: ['provider-a'], model_ids: [], enabled: true, auto_enabled: false, policy_id: null, key_revealable: true, key_prefix: 'sk-local-', key_suffix: 'abcd' },
+    { id: 'key-b', name: '测试凭证', provider_ids: ['provider-a'], model_ids: [], enabled: false, auto_enabled: false, policy_id: null, key_revealable: false, key_prefix: 'sk-old-' },
+  ] : [] };
   const origin = 'http://offline.invalid';
   t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
   page.on('pageerror', e => errors.push(e.message));
@@ -45,7 +49,7 @@ async function setup(t, { width = 1100 } = {}) {
     if (handlers.has(req.method() + ' ' + path)) return handlers.get(req.method() + ' ' + path)(route);
     const fixtures = { '/api/auth/status': { mode: 'managed', configured: true, authenticated: true, csrf_token: 'offline-csrf' },
       '/api/config': { default_policy: '', policies: [], models: [] }, '/api/config/revisions': {}, '/api/decision-settings': {},
-      '/api/access': { revision: 1, providers: [], virtual_keys: [] }, '/api/quota': data };
+      '/api/access': access, '/api/quota': data };
     if (req.method() === 'GET' && Object.hasOwn(fixtures, path)) return route.fulfill({ json: fixtures[path] });
     errors.push('unexpected API: ' + req.method() + ' ' + path); return route.fulfill({ status: 500, json: {} });
   });
@@ -53,7 +57,12 @@ async function setup(t, { width = 1100 } = {}) {
   const btn = name => page.getByRole('button', { name, exact: true });
   const field = name => page.getByLabel(name, { exact: true });
   const text = s => page.getByText(s, { exact: true });
-  const open = () => text('套餐额度').click();
+  const open = async () => {
+    await btn('生成 API Key').waitFor();
+    const mobile = page.getByRole('combobox', { name: '页面导航' });
+    if (await mobile.isVisible()) await mobile.selectOption('quota');
+    else await page.getByRole('link', { name: '套餐额度', exact: true }).click();
+  };
   async function write(name, method, path, body, update, confirm) {
     const before = writes.length;
     handlers.set(`${method} ${path}`, async route => { update?.(); await route.fulfill({ json: { ok: true } }); });
@@ -64,17 +73,20 @@ async function setup(t, { width = 1100 } = {}) {
     assert.deepEqual(writes.slice(before), [{ path, method, body, csrf: 'offline-csrf' }]);
     handlers.delete(`${method} ${path}`);
   }
-  return { page, data, writes, reads, handlers, btn, field, text, open, write };
+  return { page, data, access, writes, reads, handlers, btn, field, text, open, write };
 }
 
-test('额度加载失败可重试；不会阻塞虚拟 Key 编辑或隐式启用', async t => {
-  const { handlers, page, btn, open, writes, reads } = await setup(t);
-  await btn('生成 API Key').waitFor(); assert.ok(!reads.includes('/api/quota'));
-  let release; const gate = new Promise(r => { release = r; });
-  handlers.set('GET /api/quota', async route => { await gate; return route.fulfill({ status: 503, json: { detail: '模拟额度库忙' } }); });
-  await open(); await btn('生成 API Key').click(); await page.getByLabel('Key 名称').waitFor(); release();
-  await page.getByRole('alert').filter({ hasText: '模拟额度库忙' }).waitFor(); handlers.delete('GET /api/quota');
+test('套餐额度独立导航，读取失败可重试且不影响凭证表单', async t => {
+  const { handlers, page, btn, open, writes } = await setup(t);
+  await btn('生成 API Key').waitFor();
+  assert.equal(await page.locator('.quota-controls').count(), 0);
+  handlers.set('GET /api/quota', route => route.fulfill({ status: 503, json: { detail: '模拟额度库忙' } }));
+  await open(); await page.getByRole('heading', { name: '套餐额度', exact: true }).waitFor();
+  await page.getByRole('alert').filter({ hasText: '模拟额度库忙' }).waitFor();
+  handlers.delete('GET /api/quota');
   await btn('刷新额度').click(); await btn('开启全局额度拦截').waitFor(); assert.equal(await btn('开启全局额度拦截').isDisabled(), true);
+  await page.getByRole('link', { name: '虚拟 API Key', exact: true }).click();
+  await btn('生成 API Key').click(); await page.getByRole('dialog').getByLabel('Key 名称').waitFor();
   assert.deepEqual(writes, []);
 });
 
@@ -210,4 +222,104 @@ test('使用统计从本机读取快照，显式同步后采用响应中的新�
   await btn('更新价格快照').click(); await text('快照版本：fixture-02 · 文本模型 0 个 · 图像模型 0 个').waitFor();
   await text('本版未收录图像报价。').waitFor(); assert.equal(await page.getByRole('table', { name: /图像报价/ }).count(), 0);
   assert.deepEqual(writes, [{ path: '/api/usage/prices/sync', method: 'POST', body: {}, csrf: 'offline-csrf' }]);
+});
+
+async function screenshot(page, name) {
+  if (!process.env.UI_SCREENSHOT_DIR) return;
+  await mkdir(process.env.UI_SCREENSHOT_DIR, { recursive: true });
+  await page.screenshot({ path: `${process.env.UI_SCREENSHOT_DIR}/${name}.png`, fullPage: true });
+}
+
+for (const width of [1440, 768, 390]) test(`客户端凭证额度列与浮窗布局 ${width}px`, async t => {
+  const { page, data, btn } = await setup(t, { width, credentials: true });
+  data.keys[0].windows['5h'] = { used_usd: '6.25', limit_usd: '25', expires_at: null };
+  data.keys[1].plan_id = 'dev'; data.keys[1].effective_plan_id = 'dev';
+  data.plans.push({ id: 'dev', name: '开发套餐', limit_5h_usd: '10', limit_7d_usd: '50' });
+  data.keys[1].windows = { '5h': { used_usd: '12.5', limit_usd: '10', expires_at: null },
+    '7d': { used_usd: '4503599627370496.5', limit_usd: '9007199254740993', expires_at: null } };
+  await btn('刷新额度').click();
+  const list = page.getByRole('region', { name: '虚拟 Key 列表' });
+  const first = page.getByRole('row').filter({ hasText: '开发凭证' });
+  const second = page.getByRole('row').filter({ hasText: '测试凭证' });
+  await first.getByText('25%', { exact: true }).waitFor();
+  await first.getByText('跟随默认', { exact: true }).waitFor();
+  await first.getByText('不限额', { exact: true }).waitFor();
+  await second.getByText('开发套餐', { exact: true }).waitFor();
+  await second.getByText('125%', { exact: true }).waitFor();
+  await second.getByText('50%', { exact: true }).waitFor();
+  await screenshot(page, `credentials-${width}`);
+  const before = await list.boundingBox();
+  await first.getByRole('button', { name: '编辑', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '编辑 Key 权限' });
+  await dialog.getByLabel('Key 名称', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Key 名称', { exact: true }).inputValue(), '开发凭证');
+  const after = await list.boundingBox();
+  assert.equal(after.width, before.width);
+  assert.equal(after.x, before.x);
+  assert.ok(await page.evaluate(() => document.querySelector('dialog').matches(':modal')));
+  assert.ok(await page.evaluate(() => document.querySelector('dialog').contains(document.activeElement)));
+  for (let i = 0; i < 18; i++) {
+    await page.keyboard.press('Tab');
+    assert.ok(await page.evaluate(() => document.activeElement === document.body || document.querySelector('dialog').contains(document.activeElement)));
+  }
+  assert.ok(await page.evaluate(() => { const r = document.querySelector('dialog').getBoundingClientRect(); return r.x >= 0 && r.right <= innerWidth && r.y >= 0 && r.bottom <= innerHeight; }));
+  await screenshot(page, `credential-editor-${width}`);
+  await page.keyboard.press('Escape');
+  assert.equal(await dialog.count(), 0);
+  assert.ok(await first.getByRole('button', { name: '编辑', exact: true }).evaluate(n => n === document.activeElement));
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
+test('额度加载失败不冒充零值；新建、失败保留草稿、重试与密钥展示都在浮窗', async t => {
+  const { page, handlers, btn, writes, access } = await setup(t, { credentials: true });
+  handlers.set('GET /api/quota', route => route.fulfill({ status: 503, json: { detail: 'offline' } }));
+  await btn('刷新额度').click(); await page.getByRole('alert').filter({ hasText: '额度读取失败' }).waitFor();
+  const first = page.getByRole('row').filter({ hasText: '开发凭证' });
+  assert.deepEqual((await first.getByRole('cell').allTextContents()).slice(2, 5), ['—', '—', '—']);
+  await btn('生成 API Key').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Key 名称', { exact: true }).fill('团队临时凭证');
+  await dialog.getByLabel('测试服务商', { exact: true }).check();
+  let release; const gate = new Promise(r => { release = r; });
+  handlers.set('POST /api/virtual-keys', async route => { await gate; return route.fulfill({ status: 503, json: { detail: '模拟保存失败' } }); });
+  await dialog.getByRole('button', { name: '生成 API Key', exact: true }).click();
+  await page.keyboard.press('Escape'); assert.equal(await dialog.count(), 1);
+  release(); await dialog.getByRole('alert').filter({ hasText: '模拟保存失败' }).waitFor();
+  assert.equal(await dialog.getByLabel('Key 名称').inputValue(), '团队临时凭证');
+  assert.equal(writes.length, 1);
+  handlers.set('POST /api/virtual-keys', route => { access.virtual_keys.push({ ...access.virtual_keys[0], id: 'new', name: '团队临时凭证' }); return route.fulfill({ json: { api_key: 'synthetic-new-credential' } }); });
+  await dialog.getByLabel('Key 名称').press('Enter');
+  const secret = page.getByRole('dialog', { name: 'API Key 已生成' });
+  await secret.getByLabel('完整 API Key', { exact: true }).waitFor();
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[1], { path: '/api/virtual-keys', method: 'POST', csrf: 'offline-csrf', body: {
+    name: '团队临时凭证', provider_ids: ['provider-a'], model_ids: [], auto_enabled: false, policy_id: null, enabled: true, expected_revision: 1,
+  } });
+  await page.keyboard.press('Escape');
+  assert.equal(await page.getByLabel('完整 API Key', { exact: true }).count(), 0);
+  await page.getByRole('row').filter({ hasText: '团队临时凭证' }).waitFor();
+});
+
+test('编辑凭证及服务商使用弹窗，取消不保存、显式保存保持原接口', async t => {
+  const { page, handlers, writes } = await setup(t, { credentials: true });
+  const row = page.getByRole('row').filter({ hasText: '开发凭证' });
+  await row.getByRole('button', { name: '编辑', exact: true }).click();
+  let dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Key 名称').fill('待取消'); await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  assert.equal(writes.length, 0);
+  await row.getByRole('button', { name: '编辑', exact: true }).click();
+  await dialog.getByLabel('Key 名称').fill('已修改');
+  handlers.set('PUT /api/virtual-keys/key-a', route => route.fulfill({ json: {} }));
+  await dialog.getByRole('button', { name: '保存', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: '虚拟 Key 权限已更新' }).waitFor();
+  assert.equal(await dialog.count(), 0);
+  assert.equal(writes[0].method, 'PUT'); assert.equal(writes[0].body.name, '已修改'); assert.equal(writes[0].csrf, 'offline-csrf');
+  await page.getByRole('link', { name: '上游服务商', exact: true }).click();
+  await page.getByRole('button', { name: /测试服务商.*已启用/ }).click();
+  dialog = page.getByRole('dialog', { name: '编辑服务商' });
+  assert.equal(await dialog.getByLabel('服务商名称', { exact: true }).inputValue(), '测试服务商');
+  await page.keyboard.press('Escape'); assert.equal(await dialog.count(), 0);
+  await page.getByRole('button', { name: '添加服务商', exact: true }).click();
+  await page.getByRole('dialog', { name: '添加服务商' }).getByLabel('服务商名称', { exact: true }).waitFor();
+  assert.equal(writes.length, 1);
 });

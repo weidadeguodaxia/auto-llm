@@ -11,6 +11,7 @@ import {
   GitBranch,
   Layers3,
   KeyRound,
+  Gauge,
   Server,
   ListTree,
   Loader2,
@@ -41,16 +42,18 @@ import Observability from "./Observability";
 import UsageStatistics from "./UsageStatistics";
 import ClassifierConnectionEditor from "./ClassifierConnectionEditor";
 import AccessManagement, { ModelMappingEditor } from "./AccessManagement";
+import QuotaManagement from "./QuotaManagement";
 import SystemUpdate from "./SystemUpdate";
 import { version as appVersion } from "../package.json";
 
-type View = "overview" | "rules" | "models" | "fallback" | "observability" | "providers" | "keys" | "usage" | "updates";
+type View = "overview" | "rules" | "models" | "fallback" | "observability" | "providers" | "keys" | "usage" | "updates" | "quota";
 const views = [
   { id: "overview", label: "路由试验台", icon: Activity },
   { id: "rules", label: "策略管理", icon: GitBranch },
   { id: "providers", label: "上游服务商", icon: Server },
   { id: "models", label: "模型映射", icon: Layers3 },
   { id: "keys", label: "虚拟 API Key", icon: KeyRound },
+  { id: "quota", label: "套餐额度", icon: Gauge },
   { id: "usage", label: "使用统计", icon: Activity },
   { id: "fallback", label: "决策模型设置", icon: Settings2 },
   { id: "observability", label: "运行记录", icon: ListTree },
@@ -190,7 +193,7 @@ export default function App() {
           </svg>
         </a>
         <nav>
-          {views.filter((item) => auth?.mode === "managed" || !["providers", "keys", "updates"].includes(item.id)).map(({ id, label, icon: Icon }) => (
+          {views.filter((item) => auth?.mode === "managed" || !["providers", "keys", "quota", "updates"].includes(item.id)).map(({ id, label, icon: Icon }) => (
             <a
               key={id}
               href={`#${id}`}
@@ -222,7 +225,7 @@ export default function App() {
       </aside>}
       <main>
         {showNavigation && <select className="mobile-navigation" aria-label="页面导航" value={view} onChange={(event) => navigate(event.target.value as View)}>
-          {views.filter((item) => auth?.mode === "managed" || !["providers", "keys", "updates"].includes(item.id)).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          {views.filter((item) => auth?.mode === "managed" || !["providers", "keys", "quota", "updates"].includes(item.id)).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
         </select>}
         <header className="topbar">
           <a href="#overview" className="wordmark">
@@ -364,6 +367,8 @@ export default function App() {
                 </>
               ) : view === "providers" || view === "keys" ? (
                 auth?.mode === "managed" ? <AccessManagement key={view} view={view} config={config} onSnapshot={setAccess} /> : <section className="panel load-state"><h1>需要管理模式</h1><p>服务商与虚拟 Key 仅在受保护的管理模式提供。</p></section>
+              ) : view === "quota" ? (
+                auth?.mode === "managed" ? <QuotaManagement /> : <section className="panel load-state"><h1>需要管理模式</h1><p>套餐额度仅向管理员开放。</p></section>
               ) : view === "usage" ? (
                 <UsageStatistics managed={auth?.mode === "managed"} />
               ) : view === "observability" ? (
