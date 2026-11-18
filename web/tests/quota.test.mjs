@@ -230,6 +230,27 @@ async function screenshot(page, name) {
   await page.screenshot({ path: `${process.env.UI_SCREENSHOT_DIR}/${name}.png`, fullPage: true });
 }
 
+test('凭证额度金额两位小数，重置时间按周期显示且不改变精确占比', async t => {
+  const { page, data, btn } = await setup(t, { credentials: true });
+  data.keys[0].windows['5h'] = { used_usd: '0.005', limit_usd: '25', expires_at: 1893456000 };
+  data.keys[0].windows['7d'] = { used_usd: '9007199254740993.999', limit_usd: '9007199254740999.994', expires_at: 1893628800 };
+  data.keys[1].windows = { '5h': { used_usd: '0.0001', limit_usd: null, expires_at: null },
+    '7d': { used_usd: '3', limit_usd: null, expires_at: null } };
+  await btn('刷新额度').click();
+  const first = page.getByRole('row').filter({ hasText: '开发凭证' });
+  await first.getByText('$0.01 / $25.00', { exact: true }).waitFor();
+  await first.getByText('$9007199254740994.00 / $9007199254740999.99', { exact: true }).waitFor();
+  for (const seconds of [1893456000, 1893628800]) {
+    const label = await page.evaluate(value => `重置：${new Date(value * 1000).toLocaleString()}`, seconds);
+    await first.getByText(label, { exact: true }).waitFor();
+  }
+  const second = page.getByRole('row').filter({ hasText: '测试凭证' });
+  await second.getByText('$0.00 / 不限额', { exact: true }).waitFor();
+  assert.equal(await second.getByText('重置：暂无（下次请求开始）', { exact: true }).count(), 2);
+  await first.getByText('<0.1%', { exact: true }).waitFor();
+  assert.match(await first.locator('.key-quota-percent').first().getAttribute('title'), /0\.005/);
+});
+
 for (const width of [1440, 768, 390]) test(`客户端凭证额度列与浮窗布局 ${width}px`, async t => {
   const { page, data, btn } = await setup(t, { width, credentials: true });
   data.keys[0].windows['5h'] = { used_usd: '6.25', limit_usd: '25', expires_at: null };

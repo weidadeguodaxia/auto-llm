@@ -8,6 +8,18 @@ function units(value: string) {
   const [whole, fraction = ""] = value.split(".");
   return BigInt(whole + fraction.padEnd(18, "0"));
 }
+// Round decimal strings using integer arithmetic; the ledger remains unchanged.
+function money(value: string) {
+  const amount = units(value);
+  if (amount === null) return "—";
+  const cents = (amount + 5000000000000000n) / 10000000000000000n;
+  return `$${cents / 100n}.${(cents % 100n).toString().padStart(2, "0")}`;
+}
+function resetTime(seconds: number | null) {
+  if (seconds === null) return "重置：暂无（下次请求开始）";
+  const date = new Date(seconds * 1000);
+  return Number.isNaN(date.getTime()) ? "重置时间未知" : `重置：${date.toLocaleString()}`;
+}
 function percentage(window: WindowUsage) {
   const used = units(window.used_usd), limit = window.limit_usd === null ? null : units(window.limit_usd);
   if (used === null || limit === null || limit <= 0n) return null;
@@ -18,14 +30,14 @@ function percentage(window: WindowUsage) {
 
 export function QuotaPercent({ window, period, loading }: { window?: WindowUsage; period: string; loading: boolean }) {
   if (!window) return <span className="muted">{loading ? "读取中…" : "—"}</span>;
-  if (window.limit_usd === null) return <span className="muted" title={`已用 $${window.used_usd}`}>不限额</span>;
-  const value = percentage(window);
-  if (!value) return <span className="muted">—</span>;
-  const detail = `$${window.used_usd} / $${window.limit_usd}`;
-  return <div className={`key-quota-percent${value.exceeded ? " exhausted" : ""}`} title={detail}>
-    <span aria-label={`${period}已用 ${value.label}`}>{value.label}</span>
-    <span className="key-quota-meter" aria-hidden="true"><span style={{ width: `${value.width}%` }} /></span>
+  const value = window.limit_usd === null ? null : percentage(window);
+  const detail = `${money(window.used_usd)} / ${window.limit_usd === null ? "不限额" : money(window.limit_usd)}`;
+  const exact = `已用 $${window.used_usd} / ${window.limit_usd === null ? "不限额" : `$${window.limit_usd}`}`;
+  return <div className={`key-quota-percent${value?.exceeded ? " exhausted" : ""}`} title={exact}>
+    <span aria-label={`${period}已用 ${value?.label ?? (window.limit_usd === null ? "不限额" : "—")}`}>{value?.label ?? (window.limit_usd === null ? "不限额" : "—")}</span>
+    {value && <span className="key-quota-meter" aria-hidden="true"><span style={{ width: `${value.width}%` }} /></span>}
     <small>{detail}</small>
+    <small>{resetTime(window.expires_at)}</small>
   </div>;
 }
 
