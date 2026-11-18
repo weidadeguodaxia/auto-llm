@@ -317,7 +317,7 @@ def estimate(row, document, supported=True):
     model = row["upstream_model"] or ""
     name = catalog_name(document, model)
     if name in document.get('image_models', {}):
-        row['cost_note'] = '已收录生图报价，图像用量暂不自动估价'
+        row['cost_note'] = '缺少可核对的图像报价或终止用量，无法估价'
         return
     price = document['models'].get(name)
     if price is None:

@@ -22,7 +22,7 @@ const key = { key_id: keyId, key_name: '甲', plan_id: null, effective_plan_id: 
   '5h': { used_usd: '0.000000000000000123', limit_usd: '10', expires_at: 1795000000 },
   '7d': { used_usd: '3', limit_usd: null, expires_at: null },
 } };
-const initial = { plans: [plan], keys: [key, { ...key, key_id: 'key-b', key_name: '乙' }], rates: [], enabled: false,
+const initial = { plans: [plan], keys: [key, { ...key, key_id: 'key-b', key_name: '乙' }], rates: [], enabled: false, has_usable_rate: false,
   missing_models: ['candidate', 'unused'], required_missing_models: ['candidate'], official_prices: { synced_at: null, models: {} } };
 async function setup(t, { width = 1100 } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 }, serviceWorkers: 'block' });
@@ -144,7 +144,7 @@ test('官方价仅手动同步，失败保留原价；约定价、候选缺价�
   assert.ok(await btn('开启全局额度拦截').isDisabled());
   await field('模型名称').fill(model); await field('输入').fill('0.123450'); await field('输出').fill('35.00');
   const rate = { input: '0.123450', cached_input: null, cache_write: null, output: '35.00' };
-  await write('保存费率', 'PUT', path, rate, () => { data.rates.push({ model, ...rate }); data.required_missing_models = []; data.missing_models = ['unused']; });
+  await write('保存费率', 'PUT', path, rate, () => { data.rates.push({ model, ...rate }); data.has_usable_rate = true; data.required_missing_models = []; data.missing_models = ['unused']; });
   await field('管理费率').selectOption(model); await field('缓存读取').fill('0'); await field('缓存写入').fill('0.01');
   await write('保存费率', 'PUT', path, { ...rate, cached_input: '0', cache_write: '0.01' });
   await write('删除费率', 'DELETE', path, {}, () => { data.rates.pop(); data.official_prices.models[model] = { input: '2', output: '8' }; }, /vendor\/model/);
@@ -174,27 +174,29 @@ async function checkImageSnapshot(page) {
   await page.getByText('更新来源：Gitea 已发布快照（OpenAI 官方定价）').waitFor();
   const times = page.locator('p').filter({ hasText: '官方采集时间：' });
   assert.deepEqual(await times.locator('time').evaluateAll(nodes => nodes.map(n => n.dateTime)), [imageSnapshot.collected_at, imageSnapshot.synced_at]);
-  const table = page.getByRole('table', { name: /图像报价.*美元 \/ 百万 token.*暂不自动结算/ });
+  const table = page.getByRole('table', { name: /图像报价.*美元 \/ 百万 token/ });
   assert.deepEqual(await table.getByRole('row', { name: /^illustrator 文本/ }).getByRole('cell').allTextContents(), ['文本', '$3', '$0', '—']);
   assert.deepEqual(await table.getByRole('row', { name: /^illustrator 图像/ }).getByRole('cell').allTextContents(), ['图像', '$6', '—', '$12']);
   await page.getByText(imageSnapshot.image_price_note, { exact: true }).waitFor();
 }
 
-test('有图像报价不等于缺价，也不能代替可自动结算的候选费率', async t => {
-  const { page, data, btn, text, open, writes } = await setup(t, { width: 375 });
-  Object.assign(data, { official_prices: structuredClone(imageSnapshot), missing_models: ['unpriced'], unsupported_billing_models: ['illustrator'], required_missing_models: [] });
+test('仅有生图报价时，可用费率允许显式启用，不完整的策略候选仍按缺价拦截', async t => {
+  const { page, data, btn, text, open, write, writes } = await setup(t, { width: 375 });
+  Object.assign(data, { official_prices: structuredClone(imageSnapshot), has_usable_rate: true,
+    missing_models: ['partial'], unsupported_billing_models: [], required_missing_models: ['partial'] });
+  data.official_prices.image_models.partial = { text: { input: 3 } };
   await open(); await btn('模型费率').click(); await text('查看官方价格列表').click();
   await checkImageSnapshot(page);
   const missing = page.getByText(/^配置模型未匹配价格：/);
-  assert.match(await missing.innerText(), /unpriced/); assert.doesNotMatch(await missing.innerText(), /illustrator/);
-  await page.getByText(/^已有图像报价，暂不支持自动结算：illustrator/).waitFor();
-  assert.ok(await btn('开启全局额度拦截').isDisabled()); // image-only snapshot
-  data.official_prices.models.writer = { input: 1, output: 2 };
-  data.required_missing_models = ['illustrator']; await btn('刷新额度').click();
-  await page.getByText(/^自动优选策略中不可自动结算的候选：illustrator/).waitFor();
-  assert.ok(await btn('开启全局额度拦截').isDisabled()); // text prices exist, required image candidate still blocks
+  assert.match(await missing.innerText(), /partial/); assert.doesNotMatch(await missing.innerText(), /illustrator/);
+  await page.getByText(/^自动优选策略中不可自动结算的候选：partial/).waitFor();
+  assert.ok(await btn('开启全局额度拦截').isDisabled());
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  data.official_prices.image_models.partial = structuredClone(data.official_prices.image_models.illustrator);
+  data.missing_models = []; data.required_missing_models = []; await btn('刷新额度').click();
   assert.deepEqual(writes, []);
+  await write('开启全局额度拦截', 'POST', '/api/quota/enable', { confirm: true }, () => { data.enabled = true; }, /不能关闭/);
+  await text('已开启').waitFor();
 });
 
 test('使用统计从本机读取快照，显式同步后采用响应中的新版本', async t => {

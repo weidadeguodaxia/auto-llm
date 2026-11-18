@@ -1,4 +1,4 @@
-"""Agreed USD rates for exact upstream models. Only aggregate text-token usage is billable."""
+"""Agreed USD rates for exact upstream models. Pin separate text and image prices at admission."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -68,8 +68,16 @@ def pricing_document(usage):
         return doc
 
 
-class UnsupportedBillingModel(QuotaPriceError):
-    pass
+def _image_rate(raw, name):
+    result = {'kind': 'image', 'model': name}
+    for modality in ('text', 'image'):
+        row = raw.get(modality) if isinstance(raw, dict) else None
+        if not isinstance(row, dict) or set(row) != {'input', 'cached_input', 'output'}:
+            raise QuotaPriceError('生图分项费率不完整')
+        result[modality] = {k: None if v is None else str(_money(v)) for k, v in row.items()}
+    if result['text']['input'] is None or result['image']['output'] is None:
+        raise QuotaPriceError('缺少生图基本费率')
+    return result
 
 
 def model_rate(document, model):
@@ -77,7 +85,7 @@ def model_rate(document, model):
     official = document.get('models', {})
     name = catalog_name(document, model)
     if name in document.get('image_models', {}):
-        raise UnsupportedBillingModel('已收录生图报价，暂不支持自动结算')
+        return _image_rate(document['image_models'][name], name)
     if name in official:
         def normalize(raw):
             result = {**validate_rate(raw), 'contract': False}
@@ -105,9 +113,22 @@ def quote(document, upstream_model, body):
     rate = model_rate(document, upstream_model)
     if body.get('service_tier', 'default') not in _STANDARD:
         raise QuotaPriceError('当前费率不支持此服务等级')
-    for item in body.get('tools') or ():
-        if isinstance(item, dict) and item.get('type') in _HOSTED:
-            raise QuotaPriceError('当前额度只支持文本 Token 和客户端执行的工具，不含托管工具费用')
+    is_image = rate.get('kind') == 'image'
+    media = _MEDIA - {'input_image', 'image_url'} if is_image else _MEDIA
+    tools = body.get('tools', [])
+    if not isinstance(tools, list):
+        raise QuotaPriceError('工具列表无效')
+    for item in tools:
+        if not isinstance(item, dict) or not isinstance(item.get('type'), str):
+            raise QuotaPriceError('工具定义无效')
+        kind = item['type']
+        if kind == 'image_generation' and not is_image:
+            from backend.quota_image_tool import tool_quote
+            rate['image_tool'] = tool_quote(document, tools)
+        elif kind in _HOSTED or (is_image and kind not in {'function', 'custom'}):
+            raise QuotaPriceError('此组合包含不支持结算的托管工具')
+    if is_image and (body.get('output_format') == 'svg' or body.get('partial_images', 0) != 0):
+        raise QuotaPriceError('暂不支持 SVG 或部分图像附加费用')
     items = body.get('input')
     if isinstance(items, list):
         for item in items:
@@ -115,9 +136,9 @@ def quote(document, upstream_model, body):
                 continue
             for field in ('content', 'output'):
                 parts = item.get(field)
-                if isinstance(parts, list) and any(isinstance(p, dict) and p.get('type') in _MEDIA for p in parts):
+                if isinstance(parts, list) and any(isinstance(p, dict) and p.get('type') in media for p in parts):
                     raise QuotaPriceError('当前额度不支持多模态计费')
-            if item.get('type') in _MEDIA:
+            if item.get('type') in media:
                 raise QuotaPriceError('当前额度不支持多模态计费')
     return rate
 
@@ -128,13 +149,123 @@ def _count(value):
     return value
 
 
+def _token_pair(details, total, label):
+    if details is None and total == 0:
+        return (0, 0)
+    if not isinstance(details, dict):
+        raise QuotaPriceError(f'缺少{label}的文本与图像用量')
+    pair = tuple(_count(details.get(k)) for k in ('text_tokens', 'image_tokens'))
+    if sum(pair) != total:
+        raise QuotaPriceError(f'{label}的用量分项与总量不一致')
+    return pair
+
+
+def _cache_pair(usage, details, inputs):
+    # Official tool_usage.image_gen reports cache fields on usage. Compatible
+    # Responses upstreams may report them under input_tokens_details instead.
+    totals, splits = set(), set()
+    for obj in (usage, details):
+        if 'cached_tokens' in obj:
+            totals.add(_count(obj['cached_tokens']))
+        if 'cached_tokens_details' in obj:
+            split = obj['cached_tokens_details']
+            if not isinstance(split, dict) or split.keys() - {'cached_text_tokens', 'cached_image_tokens', 'text_tokens', 'image_tokens'}:
+                raise QuotaPriceError('图像缓存分项无效')
+            for keys in (('cached_text_tokens', 'cached_image_tokens'), ('text_tokens', 'image_tokens')):
+                if any(k in split for k in keys):
+                    splits.add(tuple(_count(split.get(k)) for k in keys))
+            if not any(k in split for k in ('cached_text_tokens', 'cached_image_tokens', 'text_tokens', 'image_tokens')):
+                raise QuotaPriceError('图像缓存分项无效')
+        if 'cached_text_tokens' in obj or 'cached_image_tokens' in obj:
+            splits.add((_count(obj.get('cached_text_tokens')), _count(obj.get('cached_image_tokens'))))
+    totals.update(sum(pair) for pair in splits)
+    if len(totals) > 1 or len(splits) > 1:
+        raise QuotaPriceError('图像缓存用量不一致')
+    total = next(iter(totals), None)
+    if total is None and sum(inputs):
+        raise QuotaPriceError('上游未报告图像缓存命中量')
+    if splits:
+        pair = splits.pop()
+    elif not total:
+        pair = (0, 0)
+    elif total == sum(inputs):
+        pair = inputs
+    elif not all(inputs):
+        pair = (total, 0) if inputs[0] else (0, total)
+    else:
+        raise QuotaPriceError('无法区分文本和图像的缓存用量')
+    if any(c > n for c, n in zip(pair, inputs)):
+        raise QuotaPriceError('缓存超过该模态输入用量')
+    return pair
+
+
+def image_charge(rate, usage):
+    if not isinstance(usage, dict):
+        raise QuotaPriceError('未返回生图用量')
+    inp, out = (_count(usage.get(k)) for k in ('input_tokens', 'output_tokens'))
+    if 'total_tokens' in usage and _count(usage['total_tokens']) != inp + out:
+        raise QuotaPriceError('生图总用量不一致')
+    details = usage.get('input_tokens_details')
+    outputs = usage.get('output_tokens_details')
+    inputs = _token_pair(details, inp, '输入')
+    generated = _token_pair(outputs, out, '输出')
+    cache_fields = {'cached_tokens', 'cached_tokens_details', 'cached_text_tokens', 'cached_image_tokens'}
+    for obj, known in ((usage, {'input_tokens', 'output_tokens', 'total_tokens', 'input_tokens_details',
+                                'output_tokens_details'} | cache_fields),
+                       (details or {}, {'text_tokens', 'image_tokens'} | cache_fields),
+                       (outputs or {}, {'text_tokens', 'image_tokens'})):
+        for k in obj.keys() - known:
+            if obj[k] is not None and (type(obj[k]) is not int or obj[k] != 0):
+                raise QuotaPriceError('生图用量包含未知计费分项')
+    cached = _cache_pair(usage, details or {}, inputs)
+    cost = Decimal(0)
+    for modality, n, c, o in zip(('text', 'image'), inputs, cached, generated):
+        for field, tokens in (('input', n - c), ('cached_input', c), ('output', o)):
+            if tokens:
+                price = rate[modality][field]
+                if price is None:
+                    raise QuotaPriceError('缺少该模态实际用量的费率')
+                cost += Decimal(price) * tokens
+    return cost / 1_000_000
+
+
+def _empty_tools(families):
+    if families is None:
+        return True
+    if not isinstance(families, dict) or families.keys() - {'web_search', 'image_gen'}:
+        return False
+    if 'web_search' in families:
+        search = families['web_search']
+        if not isinstance(search, dict) or set(search) != {'num_requests'} or _count(search['num_requests']) != 0:
+            return False
+    if 'image_gen' in families:
+        # Some compatible upstreams include the official zeroed tool counters on every response.
+        from backend.quota_image_tool import validate_tool_usage
+        validate_tool_usage(families['image_gen'], called=False)
+    return True
+
+
 def charge(rate, upstream_response_body):
-    response = upstream_response_body.get('response', upstream_response_body) if isinstance(upstream_response_body, dict) else {}
+    response = upstream_response_body
+    if isinstance(response, dict) and response.get('object') != 'response' and 'response' in response:
+        response = response['response']
     if not isinstance(response, dict) or response.get('service_tier', 'default') not in _STANDARD:
         raise QuotaPriceError('实际响应费率无法确定')
     usage = response.get('usage')
     if not isinstance(usage, dict):
         raise QuotaPriceError('未返回可核对用量')
+    if rate.get('kind') == 'image':
+        # Directly routed image model: only a single image-usage bucket may be billed.
+        # A tool_usage block is not interchangeable with the model's own usage.
+        if not _empty_tools(response.get('tool_usage')) or response.get('svg_usage') is not None or any(
+                isinstance(item, dict) and (item.get('svg_usage') is not None or item.get('output_format') == 'svg')
+                for item in (response.get('output') or [])):
+            raise QuotaPriceError('生图响应包含不能归属到模型本身的费用')
+        return image_charge(rate, usage)
+    extra = Decimal(0)
+    if 'image_tool' in rate:
+        from backend.quota_image_tool import tool_charge
+        extra = tool_charge(rate['image_tool'], response)
     details = usage.get('input_tokens_details', {})
     out_details = usage.get('output_tokens_details', {})
     if not isinstance(details, dict) or not isinstance(out_details, dict):
@@ -171,4 +302,4 @@ def charge(rate, upstream_response_body):
     if any(tokens[k] and rate[k] is None for k in tokens):
         raise QuotaPriceError('缺少实际使用的缓存读写费率')
     # Reasoning tokens are already part of output_tokens.
-    return sum((Decimal(rate[k]) * n for k, n in tokens.items() if n), Decimal(0)) / 1_000_000
+    return extra + sum((Decimal(rate[k]) * n for k, n in tokens.items() if n), Decimal(0)) / 1_000_000

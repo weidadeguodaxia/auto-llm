@@ -183,7 +183,7 @@ export default function UsageStatistics({ managed }: { managed: boolean }) {
       </button>{prices && <button aria-expanded={priceOpen} onClick={() => setPriceOpen(!priceOpen)}>价格明细<ChevronDown size={14} /></button>}</div>
     </section>
     {prices && priceOpen && <div className="usage-table-wrap usage-price-table"><PriceTables prices={prices} /></div>}
-    <p className="usage-footnote">{snapshot && `更新于 ${date(snapshot.updated_at)}。`}{!!stats?.unknown_usage && `${number(stats.unknown_usage)} 条请求未返回完整用量，Token 汇总仅含已知值。`}{snapshot?.retention_days ? `记录保留 ${snapshot.retention_days} 天，过期明细及其汇总会自动清理。` : "记录持久保存，自动清理未启用。"}不包含提示词、图片或完整密钥。费用为估算，未包含分类器、特殊计费或工具费用；思考 Token 已包含在输出中。Token/s 按输出 Token ÷ 全部耗时计算。</p>
+    <p className="usage-footnote">{snapshot && `更新于 ${date(snapshot.updated_at)}。`}{!!stats?.unknown_usage && `${number(stats.unknown_usage)} 条请求未返回完整用量，Token 汇总仅含已知值。`}{snapshot?.retention_days ? `记录保留 ${snapshot.retention_days} 天，过期明细及其汇总会自动清理。` : "记录持久保存，自动清理未启用。"}不包含提示词、图片或完整密钥。费用为估算，可包含用量完整的生图工具费用，不包含分类器及其他未支持的工具费用；思考 Token 已包含在输出中。Token/s 按输出 Token ÷ 全部耗时计算。</p>
     {confirmClear != null && <div className="modal-backdrop"><section className="panel usage-confirm" role="dialog" aria-modal="true" aria-labelledby="clear-usage-title"><h2 id="clear-usage-title">清空请求记录？</h2><p>将永久删除 {date(new Date(confirmClear * 1000).toISOString())} 及以前的全部请求记录和统计。此操作无法撤销，价格与密钥配置不受影响。</p><div className="usage-actions"><button autoFocus disabled={clearing} onClick={() => setConfirmClear(null)}>取消</button><button className="usage-danger" disabled={clearing} onClick={() => void clear()}>{clearing ? "正在清空…" : "确认清空"}</button></div></section></div>}
   </div>;
 }

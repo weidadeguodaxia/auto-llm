@@ -57,20 +57,47 @@ class QuotaPriceTests(TestCase):
 
 
 class QuotaAdminTests(AccessApiFixture):
-    async def test_image_candidate_is_known_but_cannot_enable_billing(self):
-        await self.make_key(auto=True, policy='policy-alpha')
+    async def test_image_only_activation_requires_usable_rates_for_all_candidates(self):
+        await self.make_key(auto=True, policy='policy-beta', providers=['beta'])
         await self.login()
         usage = main._usage_store()
+        rate = {'text': {'input': 3, 'cached_input': 0, 'output': 4},
+                'image': {'input': 6, 'cached_input': 1, 'output': 12}}
+
         async def activate():
             return await self.client.post('/api/quota/enable', json={'confirm': True}, headers=self.write_headers)
-        usage.save_prices({'models': {'up-a-sol': RATE}, 'image_models': {'up-a-luna': {}}})
+
+        # Another mapped image model is priced, but the active policy candidate is incomplete.
+        usage.save_prices({'models': {}, 'image_models': {'up-a-sol': rate, 'up-b-sol': {'text': rate['text']}}})
         state = (await self.client.get('/api/quota')).json()
-        self.assertNotIn('up-a-luna', state['missing_models'])
-        self.assertEqual(state['unsupported_billing_models'], ['up-a-luna'])
-        self.assertEqual(state['required_missing_models'], ['up-a-luna'])
+        self.assertTrue(state['has_usable_rate'])
+        self.assertIn('up-b-sol', state['missing_models'])
+        self.assertNotIn('up-a-sol', state['missing_models'])
+        self.assertEqual(state['unsupported_billing_models'], [])
+        self.assertEqual(state['required_missing_models'], ['up-b-sol'])
         self.assertEqual((await activate()).status_code, 409)
-        usage.save_prices({'models': {'up-a-sol': RATE, 'up-a-luna': RATE}, 'image_models': {'up-b-sol': {}}})
+
+        usage.save_prices({'models': {}, 'image_models': {'up-b-sol': rate}})
+        state = (await self.client.get('/api/quota')).json()
+        self.assertTrue(state['has_usable_rate'])
+        self.assertEqual(state['required_missing_models'], [])
+        self.assertFalse(state['enabled'])
         self.assertEqual((await activate()).status_code, 200)
+
+    async def test_without_mapped_targets_only_valid_image_rates_can_enable(self):
+        await self.login()
+        for model in self.config.models:
+            model.enabled = False
+        image = {'text': {'input': 3, 'cached_input': 0, 'output': None},
+                 'image': {'input': 6, 'cached_input': None, 'output': 12}}
+        for row, usable in (({}, False), (image, True)):
+            with self.subTest(usable=usable):
+                main._usage_store().save_prices({'models': {}, 'image_models': {'raw-image': row}})
+                state = (await self.client.get('/api/quota')).json()
+                self.assertEqual(state['missing_models'], [])
+                self.assertEqual(state['has_usable_rate'], usable)
+                result = await self.client.post('/api/quota/enable', json={'confirm': True}, headers=self.write_headers)
+                self.assertEqual(result.status_code, 200 if usable else 409)
 
     async def test_security_pricing_activation_and_plan_lifecycle(self):
         base='/api/quota'

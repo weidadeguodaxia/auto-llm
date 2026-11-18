@@ -85,15 +85,22 @@ def build_router(main):
         active_policies = {k['policy_id'] for k in key_rows.values() if k['enabled'] and k['auto_enabled']}
         automatic = {mid for p in config.policies if p.id in active_policies for mid in p.allowed_models}
         required = {m.upstream for m in config.models if m.id in automatic and m.upstream}
-        missing, unsupported = set(), set()
-        for model in targets | required:
+
+        def has_rate(model):
             try:
                 pricing.model_rate(doc, model)
-            except pricing.UnsupportedBillingModel:
-                unsupported.add(model)
+                return True
             except pricing.QuotaPriceError:
-                missing.add(model)
-        return targets, missing, unsupported, required
+                return False
+
+        missing = {model for model in targets | required if not has_rate(model)}
+        if targets:
+            has_usable_rate = bool(targets - missing)
+        else:
+            # Without mapped targets, direct model requests can use any valid catalog/contract rate.
+            has_usable_rate = any(has_rate(model) for section in ('models', 'image_models', 'contract_rates')
+                                  for model in doc.get(section, {}))
+        return has_usable_rate, missing, required & missing
 
     @router.get('')
     def configuration():
@@ -101,12 +108,12 @@ def build_router(main):
             usage, store = main._usage_store(), main._quota_store()
             rows = keys()
             official = pricing.pricing_document(usage)
-            _, missing, unsupported, required = coverage(official, rows)
+            has_usable_rate, missing, required_missing = coverage(official, rows)
             return {'official_prices': {k: official.get(k, {} if k.endswith('models') else None) for k in (
                         'synced_at', 'collected_at', 'version', 'models', 'long_context_models', 'image_models', 'image_price_note')},
                     'enabled': pricing.enabled(usage.path), 'missing_models': sorted(missing),
-                    'unsupported_billing_models': sorted(unsupported),
-                    'required_missing_models': sorted(required & (missing | unsupported)), 'plans': store.plans(),
+                    'has_usable_rate': has_usable_rate, 'unsupported_billing_models': [],
+                    'required_missing_models': sorted(required_missing), 'plans': store.plans(),
                     'keys': [{**store.status(k), 'key_name': v['name']} for k, v in rows.items()], 'rates': pricing.rates(usage)}
 
     @router.post('/enable')
@@ -116,10 +123,8 @@ def build_router(main):
         with errors(), main._access_config_lock:
             usage = main._usage_store()
             doc = pricing.pricing_document(usage)
-            targets, missing, unsupported, required = coverage(doc, keys())
-            unavailable = missing | unsupported
-            if (not (doc.get('models') or doc.get('contract_rates')) or
-                    (targets and not targets - unavailable) or required & unavailable):
+            has_usable_rate, _, required_missing = coverage(doc, keys())
+            if not has_usable_rate or required_missing:
                 raise HTTPException(409, '请先配置可用模型和已启用自动优选策略全部候选模型的费率')
             usage.writer.run(lambda db: db.execute('INSERT INTO quota_settings(id,enabled) VALUES(1,1) '
                                                     'ON CONFLICT(id) DO UPDATE SET enabled=1').rowcount)

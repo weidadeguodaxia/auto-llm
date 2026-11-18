@@ -59,6 +59,38 @@ class QuotaRuntimeTests(AccessApiFixture):
     async def request(self, **changes):
         return await self.post(self.token, {**self.body, **changes})
 
+    async def test_real_ledger_image_direct_and_tool_costs_via_mock_responses(self):
+        from backend.test_quota_image_pricing import MODEL, RATES, COST, USAGE as IMAGE_USAGE
+        # The alias routes to up-a-sol, but only the upstream model name has an image rate.
+        self.usage.save_prices({'version': 'fixture', 'models': {}, 'image_models': {'up-a-sol': RATES}})
+        self.enable(priced=False)
+        image_usage = dict(IMAGE_USAGE)
+        tools = [{'type':'image_generation', 'model':MODEL}]
+        async def respond(request):
+            payload = json.loads(request.content)
+            extra = ({'usage': USAGE, 'tools':tools, 'output':[{'type':'image_generation_call','status':'completed'}],
+                      'tool_usage':{'image_gen': image_usage}} if payload.get('tools') else {'usage': image_usage})
+            if payload.get('stream'):
+                return httpx.Response(200, content=response_event(**extra), headers={'content-type':'text/event-stream'})
+            return httpx.Response(200, json={'object':'response','id':'test','status':'completed',
+                                              'model':'up-a-sol','output':[], **extra})
+        self.handler(respond)
+        for stream in (False, True):
+            self.assertEqual((await self.request(stream=stream)).status_code, 200)
+        self.usage.save_prices({'version':'new', 'models':{'up-a-sol':RATE}, 'image_models':{MODEL:RATES}})
+        for stream in (False, True):
+            self.assertEqual((await self.request(stream=stream, tools=tools)).status_code, 200)
+        expected = [('settled', str(COST))]*2 + [('settled', str(COST+Decimal(AMOUNT)))]*2
+        self.assertEqual(self.rows(), expected)
+        for period in ('5h','7d'):
+            self.assertEqual(Decimal(self.ledger.status(self.key_id)['windows'][period]['used_usd']),
+                             COST*4 + Decimal(AMOUNT)*2)
+        del image_usage['cached_tokens_details']
+        self.assertEqual((await self.request(tools=tools)).status_code, 200)
+        self.assertEqual(self.rows()[-1], ('pending', None))
+        self.assertEqual((await self.request(tools=tools)).status_code, 409)
+        self.assertEqual(len(self.calls), 5)
+
     async def test_disabled_has_no_pricing_or_ledger_dependency_on_requests(self):
         with patch.object(main, '_quota_store', side_effect=AssertionError), patch.object(
                 quota_pricing, 'pricing_document', side_effect=AssertionError):

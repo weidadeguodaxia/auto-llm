@@ -184,7 +184,37 @@ class UsageCapture:
                            endpoint=clean(scope.get("path"), 256), request_type="sync", status=500, outcome="failed")
         self.price_snapshot = None
         self.cost_supported = True
+        self.image_rate = None
         self.terminal = False
+
+    def outbound(self, body):
+        """Pin official image/tool rates after routing; never keep the request body."""
+        from backend.pricing import catalog_name
+        from backend.quota_pricing import QuotaPriceError, quote
+
+        document = self.price_snapshot
+        if not document:
+            return
+        model = body["model"]
+        name = catalog_name(document, model)
+        tools = body.get("tools")
+        dedicated = name in document.get("image_models", {})
+        tool = isinstance(tools, list) and any(isinstance(t, dict) and t.get("type") == "image_generation" for t in tools)
+        if not dedicated and not tool:
+            return  # Ordinary text statistics keep their existing estimation rules.
+        self.fields["price_version"] = document.get("version")
+        if not dedicated and name not in document.get("models", {}):
+            self.fields["cost_note"] = "缺少主模型官方文本价格，无法估算含生图工具的请求"
+            return
+        self.fields["cost_note"] = "图像计费条件不满足，无法估价"
+        try:
+            self.image_rate = quote(document, model, body)
+        except QuotaPriceError:
+            return
+        except Exception:
+            logger.warning("usage_image_quote_unavailable")
+            return
+        self.fields["cost_note"] = "缺少可核对的图像终止用量，无法估价"
 
     def request(self, payload):
         self.fields.update(requested_model=clean(payload.model), request_type="stream" if payload.stream else "sync")
@@ -220,13 +250,32 @@ class UsageCapture:
         usage = response.get("usage")
         if isinstance(usage, dict):
             self.read_usage(usage)
-        if kind in {"response.completed", "response.failed", "response.incomplete", "error"} or response.get("object") == "response" and response.get("status") in ("completed", "failed", "incomplete", "cancelled"):
+        if response is body:
+            terminal_response = (self.fields["request_type"] == "sync" and response.get("object") == "response"
+                                 and response.get("status") in ("completed", "failed", "incomplete", "cancelled"))
+        else:
+            terminal_response = kind in ("response.completed", "response.failed", "response.incomplete")
+        if terminal_response or kind == "error":
             self.terminal = True
             self.fields["outcome"] = {"error": "failed"}.get(kind, response.get("status", "failed"))
+            if self.image_rate is not None and terminal_response:
+                self._charge_image(response)
         if kind == "error" or response.get("error") is not None:
             # Free-form upstream errors can contain arbitrary dialogue and secrets.
             # Persist the safe error already exposed by our protocol layer only.
             self.fields["error_summary"] = "上游流返回错误（upstream_error）；敏感原文未保存"
+
+    def _charge_image(self, response):
+        from backend.quota_pricing import QuotaPriceError, charge
+        rate, self.image_rate = self.image_rate, None
+        try:
+            self.fields["cost_usd"] = float(charge(rate, response))
+        except QuotaPriceError:
+            return  # Incomplete/ambiguous usage is unknown, never zero.
+        except Exception:
+            logger.warning("usage_image_charge_unavailable")
+            return
+        self.fields["cost_note"] = "按官方图像及适用的文本 Token 价格估算（USD），非上游账单"
 
     def read_usage(self, usage):
         inp = usage.get("input_tokens", usage.get("prompt_tokens"))
@@ -254,7 +303,8 @@ class UsageCapture:
             self.fields["ttft_ms"] = round(first, 2)
         if self.fields["outcome"] != "completed" and not self.fields["error_summary"]:
             self.fields["error_summary"] = f"响应未完成（{self.fields['outcome']}）"
-        estimate(self.fields, self.price_snapshot, self.cost_supported)
+        if self.fields["cost_note"] is None:
+            estimate(self.fields, self.price_snapshot, self.cost_supported)
         return self.fields
 
 

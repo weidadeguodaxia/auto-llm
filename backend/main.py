@@ -1431,6 +1431,11 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
     _model_catalog().validate_effort(body, [body["model"]])
     if capture is not None:
         capture.fields.update(upstream_model=clean(body["model"]), provider_name=clean(provider["name"], 120))
+        try:
+            capture.outbound(body)
+        except Exception:
+            # A statistics failure may not block the business request or bypass the quota ledger.
+            capture.cost_supported = False
     upstream = None
     handed_off = False
     try:
