@@ -88,8 +88,8 @@ class QuotaRuntimeTests(AccessApiFixture):
         del image_usage['cached_tokens_details']
         self.assertEqual((await self.request(tools=tools)).status_code, 200)
         self.assertEqual(self.rows()[-1], ('pending', None))
-        self.assertEqual((await self.request(tools=tools)).status_code, 409)
-        self.assertEqual(len(self.calls), 5)
+        self.assertEqual((await self.request(tools=tools)).status_code, 200)
+        self.assertEqual(len(self.calls), 6)
 
     async def test_fast_contract_actual_tier_self_quota_and_isolation(self):
         self.enable()
@@ -125,7 +125,7 @@ class QuotaRuntimeTests(AccessApiFixture):
         self.ledger.admit(self.key_id, 'unknown')
         self.ledger.pending('unknown')
         status = (await self.client.get('/v1/quota', headers={'Authorization':'Bearer '+self.token})).json()
-        self.assertTrue(status['blocked'])
+        self.assertFalse(status['blocked'])
         self.assertEqual(status['pending_count'], 1)
 
     async def test_vision_file_passthrough_and_modality_error_before_admission(self):
@@ -181,7 +181,9 @@ class QuotaRuntimeTests(AccessApiFixture):
         self.assertEqual(self.rows()[-1], ('pending', None))
         with self.usage.connect() as db:
             self.assertIsNone(db.execute('SELECT cost_usd FROM requests ORDER BY rowid DESC LIMIT 1').fetchone()[0])
-        self.assertEqual((await self.request(**options)).status_code, 409)
+        omit = False
+        self.assertEqual((await self.request(**options)).status_code, 200)
+        self.assertEqual(self.rows()[-1], ('settled','0.020009'))
 
     async def test_disabled_has_no_pricing_or_ledger_dependency_on_requests(self):
         with patch.object(main, '_quota_store', side_effect=AssertionError), patch.object(
@@ -205,8 +207,7 @@ class QuotaRuntimeTests(AccessApiFixture):
         self.enable()
         self.ledger.admit(self.key_id, 'earlier')
         self.ledger.pending('earlier')
-        response = await self.request(model='自动优选')
-        self.assertEqual(response.json()['error']['code'], 'quota_pending')
+        self.assertEqual(self.ledger.check(self.key_id)['pending_count'], 1)
         self.ledger.reconcile('earlier', '1', 'local test', 'test')
         self.ledger.save_plan('default', 'Synthetic', '1', '2')
         response = await self.request(model='自动优选')
@@ -235,12 +236,12 @@ class QuotaRuntimeTests(AccessApiFixture):
         original = quota_pricing.quote
         def limit_changed(document, model, body):
             self.ledger.admit(self.key_id, 'competing')
-            self.ledger.pending('competing')
+            self.ledger.settle('competing', 25)
             return original(document, model, body)
         with patch.object(quota_pricing, 'quote', side_effect=limit_changed):
             response = await self.request()
-        self.assertEqual(response.status_code, 409)
-        self.assertEqual(self.rows(), [('pending', None)])
+        self.assertEqual(response.status_code, 429)
+        self.assertEqual(self.rows(), [('settled', '25')])
         self.assertEqual(self.calls, [])
 
     async def test_sync_and_sse_use_admitted_rate_and_statistic_request_id(self):
@@ -251,7 +252,7 @@ class QuotaRuntimeTests(AccessApiFixture):
             if json.loads(request.content).get('stream'):
                 frame = response_event('response.incomplete', usage=USAGE)
                 return httpx.Response(200, content=frame + frame, headers={'content-type': 'text/event-stream'})
-            return httpx.Response(200, json={'object': 'response', 'id': 'example', 'status': 'failed',
+            return httpx.Response(200, json={'object': 'response', 'id': 'example', 'status': 'completed',
                 'model': 'up-a-sol', 'output': [], 'usage': USAGE})
         self.handler(respond)
         for stream in (False, True):
@@ -276,27 +277,32 @@ class QuotaRuntimeTests(AccessApiFixture):
                 self.ledger.check(self.key_id)
         self.assertEqual(self.rows(), [('settled', '0')] * 4)
 
-    async def test_queue_rejection_not_bound_connect_failure_zero_read_timeout_pending(self):
+    async def test_queue_rejection_not_bound_connect_failure_zero_and_read_timeout_zero(self):
         self.enable()
         with patch('backend.proxy.BusinessProxy._admit', side_effect=ProxyError(503, 'busy')):
             self.assertEqual((await self.request()).status_code, 503)
         self.assertEqual(self.rows(), [])
         self.assertFalse(self.calls)
         for exception, status, state in [(httpx.ConnectError, 502, ('settled', '0')),
-                                         (httpx.ReadTimeout, 504, ('pending', None))]:
+                                         (httpx.ReadTimeout, 504, ('settled', '0'))]:
             async def fail(request):
                 raise exception('test')
             self.handler(fail)
             self.assertEqual((await self.request()).status_code, status)
             self.assertEqual(self.rows()[-1], state)
-        self.assertEqual((await self.request()).status_code, 409)
+        self.ledger.check(self.key_id)
         self.assertEqual(len(self.calls), 2)
 
-    async def test_missing_usage_untrusted_rejection_and_interrupted_stream_pending(self):
+    async def test_unknown_success_stays_pending_but_upstream_failures_cost_zero(self):
         self.enable()
-        for stream, status, result in ((False, 200, None), (True, 429, {'error': {'usage': USAGE}}),
-                                      (True, 200, response_event('response.created', usage=USAGE)),
-                                      (True, 200, response_event()), (False, 500, {})):
+        from backend.test_streaming_api import sse
+        failed = {'object':'response','status':'failed','id':'failed','output':[],'model':'up-a-sol','usage':USAGE}
+        for stream, status, result, pending in (
+                (False, 200, None, True), (True, 429, {'error': {'usage': USAGE}}, False),
+                (True, 200, response_event('response.created', usage=USAGE), False),
+                (True, 200, response_event(), True), (False, 500, {}, False),
+                (False, 200, failed, False), (True, 200, response_event('response.failed', usage=USAGE), False),
+                (True, 200, sse('error',code='upstream_error'), False)):
             async def respond(request):
                 if isinstance(result, bytes):
                     return httpx.Response(status, content=result, headers={'content-type': 'text/event-stream'})
@@ -304,8 +310,13 @@ class QuotaRuntimeTests(AccessApiFixture):
                     'status': 'completed', 'id': 'test', 'output': [], 'model': 'up-a-sol'})
             self.handler(respond)
             self.assertEqual((await self.request(stream=stream)).status_code, status)
-            pending, = self.ledger.list_pending(self.key_id)
-            self.ledger.reconcile(pending['request_id'], 0, 'test only', 'test')
+            self.assertEqual(self.rows()[-1], ('pending', None) if pending else ('settled','0'))
+            if isinstance(result, bytes) and b'response.created' in result:
+                with self.usage.connect() as db:
+                    row = db.execute('SELECT status,outcome,error_summary FROM requests ORDER BY rowid DESC LIMIT 1').fetchone()
+                    self.assertEqual(tuple(row[:2]), (200,'failed'))
+                    self.assertIn('stream_incomplete', row[2])
+        self.assertEqual(self.ledger.status(self.key_id)['windows']['5h']['used_usd'], '0')
 
     async def test_disconnect_while_streaming_and_cancelled_nonstream_send(self):
         self.enable()
@@ -326,8 +337,13 @@ class QuotaRuntimeTests(AccessApiFixture):
             await asyncio.wait_for(started.wait(), 2)
             exchange.disconnected.set()
             await exchange.finish()
-            pending, = self.ledger.list_pending(self.key_id)
-            self.ledger.reconcile(pending['request_id'], 0, 'test only', 'test')
+            self.assertEqual(self.rows()[-1], ('pending', None))
+
+        async def healthy(request):
+            return httpx.Response(200, content=response_event(usage=USAGE), headers={'content-type':'text/event-stream'})
+        self.handler(healthy)
+        self.assertEqual((await self.request(stream=True)).status_code, 200)
+        self.assertEqual(self.rows(), [('pending', None), ('pending', None), ('settled', AMOUNT)])
 
     async def test_cancel_during_atomic_admission_cannot_orphan_or_send(self):
         self.enable()
@@ -400,7 +416,7 @@ class QuotaRuntimeTests(AccessApiFixture):
             for _ in range(2):
                 async with main.lifespan(main.app):
                     self.assertEqual(self.rows(), [('settled', '0.2'), ('pending', None)])
-                    self.assertEqual((await self.request(model='自动优选')).status_code, 409)
+                    self.assertEqual(self.ledger.check(self.key_id)['pending_count'], 1)
         recovered = [r for r in self.ledger.audit(self.key_id) if r['action'] == 'recover']
         self.assertEqual(len(recovered), 1)
         self.classify.assert_not_called()

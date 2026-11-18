@@ -34,7 +34,7 @@ def codex_headers(windows):
 
 def _rejection(error):
     headers = {}
-    message = {"quota_exceeded": "虚拟 Key 额度已用尽", "quota_pending": "虚拟 Key 有请求待核账"}
+    message = {"quota_exceeded": "虚拟 Key 额度已用尽"}
     detail = {"code": error.code, "message": message.get(error.code, "额度检查未通过")}
     if error.detail is not None:
         detail["detail"] = error.detail
@@ -120,11 +120,15 @@ class RequestQuota:
         await _write(prepare)
         self.amount = None  # Next operation is the non-replayed HTTP send.
 
-    def rejected(self):
+    def waive(self):
+        # Customer quota policy, not a claim about the provider invoice.
         self.amount = Decimal(0)
 
     def terminal(self, upstream_response):
         # Only validated Responses terminal bodies reach here, before public-model rewriting.
+        if upstream_response.get('status') in ('failed', 'cancelled') or upstream_response.get('error') is not None:
+            self.waive()
+            return
         try:
             self.amount = quota_pricing.charge(self.rate, upstream_response, saw_search=self.saw_search)
         except quota_pricing.QuotaPriceError:
@@ -143,7 +147,7 @@ class RequestQuota:
                         self.ledger.settle(self.request_id, self.amount)
                     except Exception:
                         # If the commit was ambiguous, pending() never reopens a
-                        # settled row. Otherwise block the key until reconciliation.
+                        # settled row. Otherwise preserve the discrepancy for reconciliation.
                         self.ledger.pending(self.request_id)
                         self.admitted = False
                         raise

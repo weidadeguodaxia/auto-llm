@@ -236,6 +236,12 @@ class UsageCapture:
         if media_types(payload.input):
             self.cost_supported = False
 
+    def stream_failure(self, code):
+        # The HTTP 200 headers may already be on the wire. Record the failed
+        # SSE outcome instead of mislabelling missing terminal usage as a 499.
+        self.terminal = True
+        self.fields.update(outcome="failed", error_summary=f"流请求失败（{code}）")
+
     def event(self, body):
         if not isinstance(body, dict):
             return
@@ -260,7 +266,7 @@ class UsageCapture:
             terminal_response = (self.fields["request_type"] == "sync" and response.get("object") == "response"
                                  and response.get("status") in ("completed", "failed", "incomplete", "cancelled"))
         else:
-            terminal_response = kind in ("response.completed", "response.failed", "response.incomplete")
+            terminal_response = kind in ("response.completed", "response.failed", "response.incomplete", "response.cancelled")
         if terminal_response or kind == "error":
             self.terminal = True
             self.fields["outcome"] = {"error": "failed"}.get(kind, response.get("status", "failed"))
@@ -356,7 +362,8 @@ class UsageMiddleware:
         try:
             await self.app(scope, receive, track_send)
         except asyncio.CancelledError:
-            capture.fields.update(status=499, outcome="cancelled", error_summary="客户端已断开，请求已取消")
+            if not capture.terminal:
+                capture.fields.update(status=499, outcome="cancelled", error_summary="终止事件前连接已取消，未收到最终用量")
             raise
         finally:
             if not capture.terminal and 200 <= capture.fields["status"] < 300:

@@ -176,8 +176,6 @@ class QuotaStore:
     def _enforce(status):
         exceeded = [{'period': period, **window} for period, window in status['windows'].items()
                     if Decimal(window['used_usd']) >= Decimal(window['limit_usd'])]
-        if status['pending_count']:
-            raise QuotaError('quota_pending', 409, {'pending_count': status['pending_count'], 'windows': exceeded})
         if exceeded:
             raise QuotaError('quota_exceeded', 429, {'windows': exceeded})
 

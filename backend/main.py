@@ -31,7 +31,7 @@ from backend.config_store import ConfigStore, ConfigStoreError
 from backend.security import ADMIN_COOKIE, Security, load_security_settings
 from backend.version import __version__
 from backend.update_gate import UpdateGate, UpdateGateMiddleware
-from backend.proxy import BusinessProxy, ProxyError, load_settings as load_proxy_settings
+from backend.proxy import UPSTREAM_FAILURES, BusinessProxy, ProxyError, load_settings as load_proxy_settings
 from backend.observability import ObservationStore, load_settings as load_observation_settings
 from backend.classifier_store import ClassifierConnectionStore, ClassifierStoreError
 from backend.access_store import AccessStore, AccessStoreError
@@ -1466,6 +1466,10 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
             handed_off = True
             return response
         result = await proxy.create_response(base_url, api_key, body, payload.model, quota=quota)
+    except ProxyError as error:
+        if quota is not None and error.code in UPSTREAM_FAILURES:
+            quota.waive()
+        raise
     finally:
         if not handed_off:
             try:

@@ -9,13 +9,13 @@ from typing import Callable
 import anyio
 import httpx
 
-from backend.proxy import ProxyError, _MESSAGES, _finite_float, _invalid_constant, _unique_object
+from backend.proxy import UPSTREAM_FAILURES, ProxyError, _MESSAGES, _finite_float, _invalid_constant, _unique_object
 from backend.tls import is_certificate_error
 from backend.quota_web_search import observes_search
 
 
 _NEWLINE = re.compile(rb"[\r\n]")
-_TERMINAL = {"response.completed": "completed", "response.failed": "failed", "response.incomplete": "incomplete"}
+_TERMINAL = {"response.completed": "completed", "response.failed": "failed", "response.incomplete": "incomplete", "response.cancelled": "cancelled"}
 # Reuse is best-effort, never a reason to wait indefinitely after completion.
 _DRAIN_TIMEOUT_SECONDS = 0.1
 _DRAIN_MAX_BYTES = 64 * 1024
@@ -138,6 +138,8 @@ class SSEDecoder:
         is_error = kind == "error"
         is_failure = kind == "response.failed"
         if is_error:
+            if self.quota is not None:
+                self.quota.waive()
             # Upstream error extensions and free-form text are never reflected.
             body = {"type": "error", "code": "upstream_error", "message": _MESSAGES["upstream_error"], "param": None}
             if type(sequence) is int and sequence >= 0:
@@ -238,9 +240,7 @@ class OwnedStream:
                     await self.aclose()
             return body
         except StopAsyncIteration:
-            self.outcome, self.error_code = "failed", "stream_incomplete"
-            await self.aclose()
-            return self._decoder.error_event("stream_incomplete")
+            code = "stream_incomplete"
         except asyncio.CancelledError:
             self.outcome, self.error_code = "cancelled", "cancelled"
             await self.aclose()
@@ -253,6 +253,10 @@ class OwnedStream:
             code = error.code
         except (ValueError, TypeError, OverflowError, RecursionError):
             code = "invalid_response"
+        if code in UPSTREAM_FAILURES and self._decoder.quota is not None:
+            self._decoder.quota.waive()
+        if self._decoder.usage_capture is not None:
+            self._decoder.usage_capture.stream_failure(code)
         self.outcome, self.error_code = "failed", code
         await self.aclose()
         return self._decoder.error_event(code)

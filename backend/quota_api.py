@@ -79,7 +79,7 @@ def own_quota(usage_store, quota_store, key_id):
             return {'enabled': False, 'windows': {}}, {}
         status = quota_store().status(key_id)
         windows = status['windows']
-        blocked = bool(status['pending_count'])
+        blocked = False
         for window in windows.values():
             limit, used = Decimal(window['limit_usd']), Decimal(window['used_usd'])
             remaining = max(Decimal(0), limit - used)

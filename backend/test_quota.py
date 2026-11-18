@@ -102,7 +102,7 @@ class QuotaTests(unittest.TestCase):
         self.q.admit('a', 'lost-write')
         self.q.hold('a', 'lost-write')
         self.q.check('other')
-        self.error('quota_pending', 409, self.q.admit, 'a', 'next')
+        self.q.admit('a', 'next')
         self.assertEqual(self.q.list_pending('a')[0]['request_id'], 'lost-write')
 
     def test_pending_reconcile_ownership_and_explicit_recovery(self):
@@ -111,7 +111,7 @@ class QuotaTests(unittest.TestCase):
         self.q.admit('b', 'other')
         self.q.pending('first')
         self.q.pending('first')
-        self.error('quota_pending', 409, self.q.admit, 'a', 'denied')
+        self.q.check('a')
         self.q.check('b')
         self.error('quota_request_not_found', 404, self.q.reconcile, 'first', 9, 'fix', 'admin', key_id='b')
         self.error('quota_request_conflict', 409, self.q.settle, 'first', 9)

@@ -169,50 +169,18 @@ def _invalid_constant(_: str) -> None:
     raise ValueError("non-finite JSON number")
 
 
-async def _account_rejection(response, quota):
-    # These are pre-execution credential/payment/rate gates. Do not infer zero
-    # from arbitrary 4xx/5xx or discard contrary evidence in an error envelope.
-    if quota is None or response.status_code not in {401, 402, 403, 429}:
-        return
-    limit = 64 * 1024
-    data = bytearray()
-    async for part in response.aiter_bytes():
-        if len(part) + len(data) > limit:
-            return
-        data.extend(part)
-    media = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-    if media == "text/event-stream":
-        return  # A purported refusal carrying a business event stream is ambiguous.
-    if data.strip() and (data.lstrip().startswith((b"{", b"[")) or "json" in media):
-        try:
-            envelope = json.loads(data, object_pairs_hook=_unique_object)
-        except (ValueError, UnicodeError, RecursionError):
-            return
-        if not isinstance(envelope, dict):
-            return
-        parts = [envelope]
-        while parts:
-            part = parts.pop()
-            if isinstance(part, dict):
-                if "usage" in part or "output" in part or "response" in part:
-                    return
-                parts.extend(part.values())
-            elif isinstance(part, list):
-                parts.extend(part)
-    quota.rejected()
+# Only errors attributable to the upstream affect its customer's quota. Storage
+# failures, downstream cancellation and restart recovery keep their own semantics.
+UPSTREAM_FAILURES = frozenset({
+    "authentication", "permission", "payment", "rate_limit", "upstream_error", "redirect",
+    "timeout", "network", "tls_certificate", "invalid_response", "stream_incomplete", "event_too_large",
+})
 
 
 async def _send(client, request, payload, quota, *, stream=False):
     if quota is not None:
         await quota.admit(payload)
-    try:
-        response = await client.send(request, stream=stream)
-    except (httpx.PoolTimeout, httpx.ConnectTimeout, httpx.ConnectError, httpx.InvalidURL):
-        # No connection on which this request could have been executed.
-        if quota is not None:
-            quota.rejected()
-        raise
-    return response
+    return await client.send(request, stream=stream)
 
 
 class BusinessProxy:
@@ -291,7 +259,6 @@ class BusinessProxy:
                         request = client.build_request(method, base_url + path,
                             headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"}, json=payload)
                         response = await _send(client, request, payload, quota)
-                        await _account_rejection(response, quota)
             except (TimeoutError, httpx.TimeoutException):
                 raise ProxyError(504, "timeout") from None
             except TLSConfigurationError:
@@ -366,7 +333,6 @@ class BusinessProxy:
                 request = client.build_request("POST", base_url + "/responses", json=payload,
                     headers={"Authorization": f"Bearer {api_key}", "Accept": "text/event-stream"})
                 response = await _send(client, request, payload, quota, stream=True)
-                await _account_rejection(response, quota)
             headers = _safe_headers(response, api_key)
             status = response.status_code
             if 300 <= status < 400:
