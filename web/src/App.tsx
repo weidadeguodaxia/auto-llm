@@ -20,7 +20,6 @@ import {
   RotateCcw,
   Settings2,
   Trash2,
-  X,
 } from "lucide-react";
 import {
   api,
@@ -45,11 +44,11 @@ import AccessManagement, { ModelMappingEditor } from "./AccessManagement";
 import QuotaManagement from "./QuotaManagement";
 import SystemUpdate from "./SystemUpdate";
 import IntegrationSettings from "./IntegrationSettings";
+import UsageGuide from "./UsageGuide";
 import { version as appVersion } from "../package.json";
 
-type View = "overview" | "rules" | "models" | "fallback" | "observability" | "providers" | "keys" | "usage" | "updates" | "quota" | "integration";
+type View = "overview" | "rules" | "models" | "fallback" | "observability" | "providers" | "keys" | "usage" | "updates" | "quota" | "integration" | "help";
 const views = [
-  { id: "overview", label: "路由试验台", icon: Activity },
   { id: "rules", label: "策略管理", icon: GitBranch },
   { id: "providers", label: "上游服务商", icon: Server },
   { id: "models", label: "模型映射", icon: Layers3 },
@@ -60,6 +59,8 @@ const views = [
   { id: "observability", label: "运行记录", icon: ListTree },
   { id: "integration", label: "API 设置", icon: KeyRound },
   { id: "updates", label: "系统更新", icon: ArrowUpToLine },
+  { id: "overview", label: "路由试验台", icon: Activity },
+  { id: "help", label: "使用说明", icon: CircleHelp },
 ] as const;
 const TIERS: Tier[] = ["SIMPLE", "MEDIUM", "COMPLEX", "REASONING"];
 const examples = [
@@ -90,7 +91,6 @@ export default function App() {
   const [revisions, setRevisions] = useState<RevisionHistory | null>(null);
   const [revisionError, setRevisionError] = useState("");
   const [policyId, setPolicyId] = useState("");
-  const [help, setHelp] = useState(false);
   const [route, setRoute] = useState<Route | null>(null);
   useEffect(() => {
     if (auth?.mode !== "managed" || !auth.authenticated) { setAccess(null); return; }
@@ -210,13 +210,6 @@ export default function App() {
           ))}
         </nav>
         <div className="sidebar-footer">
-          <button
-            className="help-button"
-            onClick={() => setHelp(true)}
-          >
-            <CircleHelp size={18} />
-            <span>使用说明</span>
-          </button>
           {auth?.mode === "managed" && auth.authenticated && (
             <button className="sidebar-logout" onClick={() => void logout()}>
               <LogOut size={18} />
@@ -238,7 +231,7 @@ export default function App() {
             {views.find((item) => item.id === view)?.label}
           </span>}
           <div className="auth-actions">
-            <button className="demo-label" onClick={() => setHelp(true)}>
+            <button className="demo-label" onClick={() => navigate("help")}>
               {auth?.mode === "managed" ? "管理模式 · Responses 代理" : `Demo · 无鉴权 / ${decision?.configured || decision?.luna?.configured ? "分类服务已配置" : "业务模拟"}`}
             </button>
             {auth?.mode === "managed" && auth.authenticated && (
@@ -249,6 +242,8 @@ export default function App() {
         <div className="canvas">
           {auth?.mode === "managed" && !auth.authenticated ? (
             <Login configured={auth.configured} notice={authNotice} onLogin={loggedIn} />
+          ) : showNavigation && view === "help" ? (
+            <UsageGuide managed={auth?.mode === "managed"} />
           ) : showNavigation && view === "integration" ? (
             auth?.mode === "managed" ? <IntegrationSettings /> : (
               <section className="panel load-state"><h1>需要管理模式</h1><p>专用 API Token 仅向已登录的管理员开放。</p></section>
@@ -406,53 +401,6 @@ export default function App() {
           )}
         </div>
       </main>
-      {help && (
-        <div className="modal-backdrop" onClick={() => setHelp(false)}>
-          <section
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="help-title"
-            className="help-dialog"
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") setHelp(false);
-            }}
-          >
-            <div className="dialog-heading">
-              <h2 id="help-title">关于这个 Demo</h2>
-              <button
-                autoFocus
-                aria-label="关闭说明"
-                onClick={() => setHelp(false)}
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <p>
-              Jev
-              已支持读取服务端环境变量进行真实决策。默认会把当前任务文本发送至配置的
-              TypeSafe
-              地址；失败后由独立服务端配置的 Luna 普通大模型判断同一任务等级。可在试验台选择“仅模拟分类”避免外部调用；未配置真实分类器时使用最终默认。{auth?.mode === "managed" ? "管理模式配置业务上游后可转发流式和非流式请求；试验台仍只预览路由。" : "Demo 业务响应为模拟。"}
-            </p>
-            <dl>
-              <dt>已经可以体验</dt>
-              <dd>
-                决策模型分类、模型别名编辑、故障切换、最终默认拒绝策略、显式上下文继承和模拟模型范围。
-              </dd>
-              <dt>仍待实现</dt>
-              <dd>
-                真实上游与客户端联调、有状态续接及自动路由工具续轮；流式、工具与图片事件已通过离线透传验证，实际兼容尚待确认。{auth?.mode === "demo" ? "Demo 模式尚无配置持久化和管理鉴权。" : ""}
-              </dd>
-            </dl>
-            <p>
-              {auth?.mode === "managed" ? "管理配置受登录会话保护。客户端使用虚拟 API Key，服务端检查其服务商和模型权限，再使用服务商 Key 转发。试验台中的模型范围仅用于预览；真实客户端兼容性仍需单独验证。" : "Demo 模式没有管理鉴权，仅限可信内网使用。业务响应仍为模拟，模型范围复选框只是演示输入，不能授予真实调用权限。"}
-            </p>
-            <button className="primary-button" onClick={() => setHelp(false)}>
-              返回试验台 <ArrowRight size={15} />
-            </button>
-          </section>
-        </div>
-      )}
     </div>
   );
 }

@@ -794,15 +794,18 @@ footer {
   place-items: center;
   padding: 24px;
 }
-.help-dialog {
-  background: #212023;
-  border: 1px solid var(--control);
-  border-radius: 6px;
-  padding: 28px;
-  max-width: 560px;
-  width: 100%;
-  max-height: 90vh;
-  overflow: auto;
+.usage-guide { display: grid; gap: 20px; }
+.usage-guide .page-title { margin-bottom: 0; }
+.guide-intro h2, .guide-menu h2 { font-size: 15px; }
+.guide-intro p, .guide-menu dd { color: var(--muted); line-height: 1.8; font-size: 13px; }
+.guide-intro p { margin: 12px 0 0; }
+.guide-menu dl { margin: 0; }
+.guide-menu dl > div { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 20px; padding: 16px 0; border-top: 1px solid var(--line); }
+.guide-menu dt { font-size: 13px; font-weight: 600; }
+.guide-menu dt a { color: inherit; }
+.guide-menu dd { margin: 0; }
+@media (max-width: 600px) {
+  .guide-menu dl > div { grid-template-columns: minmax(0, 1fr); gap: 6px; }
 }
 .dialog-heading {
   display: flex;
@@ -814,26 +817,6 @@ footer {
 .dialog-heading button {
   padding: 5px;
   border: 0;
-}
-.help-dialog p,
-.help-dialog dd {
-  font-size: 13px;
-  color: #bdbdc7;
-  line-height: 1.9;
-}
-.help-dialog dl {
-  margin: 20px 0;
-}
-.help-dialog dt {
-  font-size: 13px;
-  margin-top: 16px;
-  margin-bottom: 6px;
-}
-.help-dialog dd {
-  margin: 0;
-}
-.help-dialog > .primary-button {
-  margin-top: 24px;
 }
 .load-state {
   min-height: 230px;
@@ -1103,9 +1086,6 @@ footer {
   }
   .reference-chain {
     font-size: 12px;
-  }
-  .help-dialog {
-    padding: 22px;
   }
   .modal-backdrop {
     padding: 16px;

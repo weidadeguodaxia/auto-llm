@@ -24,7 +24,7 @@ const key = { key_id: keyId, key_name: '甲', plan_id: null, effective_plan_id: 
 } };
 const initial = { plans: [plan], keys: [key, { ...key, key_id: 'key-b', key_name: '乙' }], rates: [], enabled: false, has_usable_rate: false,
   missing_models: ['candidate', 'unused'], required_missing_models: ['candidate'], official_prices: { synced_at: null, models: {} } };
-async function setup(t, { width = 1100, credentials = false, clock } = {}) {
+async function setup(t, { width = 1100, credentials = false, clock, mode = 'managed' } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 }, serviceWorkers: 'block' });
   page.setDefaultTimeout(4500);
   const errors = [], writes = [], reads = [], data = structuredClone(initial);
@@ -47,14 +47,14 @@ async function setup(t, { width = 1100, credentials = false, clock } = {}) {
       writes.push({ path, method: req.method(), body: req.postDataJSON(), csrf: req.headers()['x-csrf-token'] });
     } else reads.push(path);
     if (handlers.has(req.method() + ' ' + path)) return handlers.get(req.method() + ' ' + path)(route);
-    const fixtures = { '/api/auth/status': { mode: 'managed', configured: true, authenticated: true, csrf_token: 'offline-csrf' },
+    const fixtures = { '/api/auth/status': { mode, configured: true, authenticated: true, csrf_token: 'offline-csrf' },
       '/api/config': { default_policy: '', policies: [], models: [] }, '/api/config/revisions': {}, '/api/decision-settings': {},
       '/api/access': access, '/api/quota': data };
     if (req.method() === 'GET' && Object.hasOwn(fixtures, path)) return route.fulfill({ json: fixtures[path] });
     errors.push('unexpected API: ' + req.method() + ' ' + path); return route.fulfill({ status: 500, json: {} });
   });
   if (clock) await page.clock.install({ time: new Date(clock) });
-  await page.goto(origin + '/#keys');
+  await page.goto(origin + (mode === 'demo' ? '/#help' : '/#keys'));
   const btn = name => page.getByRole('button', { name, exact: true });
   const field = name => page.getByLabel(name, { exact: true });
   const text = s => page.getByText(s, { exact: true });
@@ -76,6 +76,40 @@ async function setup(t, { width = 1100, credentials = false, clock } = {}) {
   }
   return { page, data, access, writes, reads, handlers, btn, field, text, open, write };
 }
+
+test('使用说明独立页面、菜单顺序、深链接及移动端导航', async t => {
+  const { page, writes } = await setup(t);
+  await page.getByRole('button', { name: '生成 API Key' }).waitFor();
+  const nav = page.getByRole('navigation');
+  const labels = await nav.getByRole('link').allTextContents();
+  assert.deepEqual(labels.slice(-2), ['路由试验台', '使用说明']);
+  await nav.getByRole('link', { name: '使用说明' }).click();
+  await page.getByRole('heading', { name: '使用说明', exact: true }).waitFor();
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  assert.equal(await nav.getByRole('link', { name: '使用说明' }).getAttribute('aria-current'), 'page');
+  const menu = page.getByRole('region', { name: '菜单功能' });
+  for (const label of labels.slice(0, -1)) assert.equal(await menu.getByRole('link', { name: label, exact: true }).count(), 1, label);
+  await page.reload();
+  await page.getByRole('heading', { name: '使用说明', exact: true }).waitFor();
+  await menu.getByRole('link', { name: '虚拟 API Key' }).click();
+  await page.getByRole('heading', { name: '虚拟 API Key', exact: true }).waitFor();
+  await page.setViewportSize({ width: 390, height: 800 });
+  const select = page.getByRole('combobox', { name: '页面导航' });
+  await select.selectOption('help');
+  await page.getByRole('heading', { name: '使用说明', exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.deepEqual(writes, []);
+});
+
+test('Demo 说明不展示仅管理模式的菜单，并说明 Demo 边界', async t => {
+  const { page, writes } = await setup(t, { mode: 'demo' });
+  await page.getByRole('heading', { name: '使用说明', exact: true }).waitFor();
+  await page.getByText(/当前为 Demo 模式/).waitFor();
+  const menu = page.getByRole('region', { name: '菜单功能' });
+  assert.equal(await menu.getByRole('link', { name: '系统更新' }).count(), 0);
+  assert.equal(await menu.getByRole('link', { name: '路由试验台' }).count(), 1);
+  assert.deepEqual(writes, []);
+});
 
 test('套餐额度独立导航，读取失败可重试且不影响凭证表单', async t => {
   const { handlers, page, btn, open, writes } = await setup(t);
