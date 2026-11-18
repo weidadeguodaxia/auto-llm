@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check, Copy, Eye, Loader2, Pencil, Plus, Power, RotateCcw, Terminal, Trash2, X } from "lucide-react";
 import { api, ApiError, modelLabel, type AccessSnapshot, type Config, type Model, type Provider, type VirtualKey } from "./types";
+import ModelCapabilities from "./ModelCapabilities";
 
 const EMPTY: AccessSnapshot = { revision: 0, providers: [], virtual_keys: [] };
 type ProviderDraft = { name: string; type: "openai"; base_url: string; api_key: string; model_whitelist: string[]; enabled: boolean; clear_api_key: boolean };
@@ -243,7 +244,7 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
   </div>;
 }
 
-export function ModelMappingEditor({ config, access, accessError, onChange }: { config: Config; access: AccessSnapshot | null; accessError?: string; onChange: (config: Config) => void }) {
+export function ModelMappingEditor({ config, access, accessError, managed, onChange }: { config: Config; access: AccessSnapshot | null; accessError?: string; managed: boolean; onChange: (config: Config) => void }) {
   const models = config.models.filter((item) => item.id !== "auto" && item.provider_type === "openai");
   const options = [...new Set([
     ...(access?.providers.filter((item) => item.type === "openai").flatMap((item) => item.model_whitelist) ?? []),
@@ -261,6 +262,7 @@ export function ModelMappingEditor({ config, access, accessError, onChange }: { 
   }
   return <section className="panel settings-panel model-mapping-panel">
     <div className="section-heading"><h2>客户端模型 → 上游模型</h2><button onClick={add}><Plus size={14} />添加映射</button></div>
+    {managed && <ModelCapabilities />}
     <div className="provider-type-tabs" role="tablist" aria-label="模型映射厂商类型"><button role="tab" aria-selected="true" id="mapping-type-openai" aria-controls="mapping-openai">OpenAI</button></div>
     <p className="muted">OpenAI 下的映射对所有 OpenAI 类型服务商生效，无需选择服务商。实际调用仍受虚拟 Key 授权与服务商白名单限制。</p>
     {accessError && <p className="error" role="alert">{accessError}</p>}

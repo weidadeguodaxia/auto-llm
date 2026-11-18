@@ -1611,6 +1611,11 @@ html:has(.usage-page), .usage-page, .usage-page * { scrollbar-color: #55545c #1b
 .usage-pagination { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; padding: 16px; color: var(--muted); font-size: 12px; }
 .usage-pagination > div { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .usage-pagination select { width: auto; min-height: 34px; font-size: 12px; }
+.model-capabilities { margin: 16px 0; padding: 16px; background: var(--bg); }
+.model-capabilities-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+.model-capabilities h3 { margin: 0 0 6px; font-size: 14px; }
+.model-capabilities p { margin: 4px 0; font-size: 12px; line-height: 1.7; }
+.model-capabilities button { flex-shrink: 0; }
 .usage-pricing { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px; }
 .usage-pricing h2 { font-size: 16px; margin-bottom: 8px; }
 .usage-pricing p, .usage-footnote { font-size: 12px; color: var(--muted); line-height: 1.8; }

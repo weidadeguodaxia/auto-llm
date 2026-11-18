@@ -1522,6 +1522,9 @@ def _usage_identity(scope):
 
 from backend.usage_api import build_usage_router
 app.include_router(build_usage_router(sys.modules[__name__]))
+
+from backend.model_catalog_api import build_model_catalog_router
+app.include_router(build_model_catalog_router(sys.modules[__name__]))
 app.add_middleware(UsageMiddleware, identity=_usage_identity, store=lambda: _usage_store())
 from backend.update_api import build_update_router
 app.include_router(build_update_router(sys.modules[__name__]))

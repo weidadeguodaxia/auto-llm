@@ -1341,7 +1341,7 @@ function Settings({
         </>
       )}
       {view === "models" && (
-        <ModelMappingEditor config={draft} access={access} accessError={accessError} onChange={edit} />
+        <ModelMappingEditor config={draft} access={access} accessError={accessError} managed={auth.mode === "managed"} onChange={edit} />
       )}
       {view === "fallback" && (
         <div className={`settings-grid ${auth.mode === "managed" ? "connection-settings" : ""}`}>

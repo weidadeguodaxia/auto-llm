@@ -26,6 +26,7 @@ SEED_PATH = Path(__file__).with_name("model-catalog.seed.json")
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 MAX_BYTES = 4 * 1024 * 1024
 SYNC_SECONDS = 24 * 60 * 60
+SYNC_TIMEOUT_SECONDS = 60
 logger = logging.getLogger(__name__)
 
 
@@ -114,9 +115,14 @@ class UnsupportedEffort(HTTPException):
         }})
 
 
+class CatalogSyncBusy(Exception):
+    """One automatic or administrator refresh is already in progress."""
+
+
 class ModelCatalog:
     def __init__(self, cache_path: Path | str):
         self.path = Path(cache_path)
+        self._sync_lock = asyncio.Lock()
         self.document = validate_document(json.loads(SEED_PATH.read_text()))
         if self.path.exists():
             try:
@@ -187,7 +193,18 @@ class ModelCatalog:
                                      "refresh_interval_seconds": SYNC_SECONDS}
         return catalog
 
+    @property
+    def syncing(self) -> bool:
+        return self._sync_lock.locked()
+
     async def sync(self, *, transport=None) -> dict:
+        if self.syncing:
+            raise CatalogSyncBusy()
+        async with self._sync_lock:
+            async with asyncio.timeout(SYNC_TIMEOUT_SECONDS):
+                return await self._sync(transport=transport)
+
+    async def _sync(self, *, transport=None) -> dict:
         previous = self.document
         async with httpx.AsyncClient(verify=system_ssl_context(), trust_env=False, follow_redirects=False,
                                      timeout=20, transport=transport) as client:
@@ -242,7 +259,10 @@ class ModelCatalog:
             await asyncio.sleep(max(60, SYNC_SECONDS - (time.time() - self.document["synced_at"])))
             try:
                 await self.sync()
-            except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError):
+            except CatalogSyncBusy:
+                # A manual refresh owns the same lock; never queue duplicate downloads.
+                continue
+            except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError, TimeoutError):
                 logger.warning("model_catalog_sync_failed_using_last_valid_snapshot")
                 await asyncio.sleep(3600)
 

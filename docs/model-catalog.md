@@ -12,6 +12,17 @@ managed 模式的 `GET /v1/models` 同时返回 OpenAI 兼容的 `data` 和 Code
 - 默认缓存位于配置目录旁的 `model-catalog.json`（当前为 `var/model-catalog.json`），原子写入，权限 0600。`AUTO_LLM_MODEL_CATALOG_FILE` 可指定缓存路径，`AUTO_LLM_MODEL_SYNC_ENABLED=false` 可关闭后台更新。未设置时默认开启。不会使用服务商、分类器或客户端 Key，也不会产生模型调用费用。
 - 单独下载检查：`.venv/bin/python -m backend.model_catalog --output /受保护目录/model-catalog.json`。此命令只更新指定文件；已经运行的服务在其自己的后台同步成功后更新内存，命令不会自动重启服务。
 
+### 管理员手动更新
+
+在「模型映射 → 模型能力」点击「更新模型能力」。页面显示最近成功更新时间、官方目录型号数量和自动更新状态；点击后显示进行中，成功或失败均有明确提示。打开页面只读取状态，不触发下载。型号数量指官方能力目录，不等于虚拟 Key 可用模型数量。
+
+手动更新与后台同步使用相同的固定官方来源、校验和原子缓存写入。成功后同时更新运行中服务的内存和磁盘缓存，后续 `/v1/models` 立即使用新数据，无需保存映射或重启服务。Codex 可能保留客户端缓存或既有会话选择，需重新加载模型列表。官方目录仍未收录的型号不会被猜测赋值，更新成功不保证所有第三方型号都有能力信息。
+
+- `GET /api/model-catalog`：返回 `source`、`synced_at`、`model_count`、`syncing`、`auto_sync_enabled`、`refresh_interval_seconds`；不访问外网。
+- `POST /api/model-catalog/sync`（空 JSON 对象）：立即更新并返回上述状态。仅 managed 管理员可调用，写操作要求同源及 CSRF；虚拟 Key 无此权限。
+- 自动和手动更新共用同一互斥锁，不排队重复下载；已有更新返回 HTTP 409。每次同步总超时 60 秒，单次 HTTP 请求超时仍为 20 秒。失败返回安全的 HTTP 502，保留上次成功的数据和时间。
+- `AUTO_LLM_MODEL_SYNC_ENABLED=false` 仅关闭后台自动更新，手动操作仍可用。更新不调用分类器或业务模型，不携带 API Key，不修改模型映射、授权或真实凭据。
+
 客户端目录只公布 Codex 等级与已知 API 等级的交集，不把 Codex 的 `ultra` 委派模式作为 API 思考等级。Codex 默认值与 API 文档默认值分别保留，不能互相代替。模型能力按映射的**真实上游名称**查找，仅精确匹配或明确日期快照继承，不通过客户端别名或模糊前缀猜测。未识别模型不编造可选等级。
 
 `data` 项提供 `supported_reasoning_levels`、`default_reasoning_level` 及可验证时的 `api_supported_reasoning_efforts`；顶层 `model_metadata` 提供来源、同步时间戳和更新周期。API 可以接受比 Codex 选择器更多的值，例如当前 Terra/Luna API 支持 `none`，但官方 Codex 目录未将其列为选择器选项。
@@ -52,5 +63,5 @@ wire_api = "responses"
 离线验证：
 
 ```bash
-.venv/bin/python -m unittest backend.test_model_catalog backend.test_virtual_proxy backend.test_streaming_api backend.test_global_mappings -q
+.venv/bin/python -m unittest backend.test_model_catalog backend.test_model_catalog_admin backend.test_virtual_proxy backend.test_streaming_api backend.test_global_mappings -q
 ```

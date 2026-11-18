@@ -1,4 +1,5 @@
 """Capability synchronization and client catalogs, with no real credentials or network."""
+import asyncio
 import json
 from pathlib import Path
 import tempfile
@@ -7,7 +8,7 @@ from unittest.mock import patch
 
 import httpx
 
-from backend.model_catalog import (CATALOG_URL, DOCS_ROOT, ModelCatalog, UnsupportedEffort,
+from backend.model_catalog import (CATALOG_URL, DOCS_ROOT, CatalogSyncBusy, ModelCatalog, UnsupportedEffort,
                                    parse_api_efforts, parse_official)
 from backend.test_access_api import AccessApiFixture, main
 
@@ -88,6 +89,64 @@ class CatalogUnitTests(unittest.IsolatedAsyncioTestCase):
             await self.catalog.sync(transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"models": []})))
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(json.loads(before), self.catalog.document)
+
+    async def test_refresh_lock_rejects_overlap_and_cancel_preserves_cache(self):
+        self.path.write_text(json.dumps(self.catalog.document))
+        before = self.path.read_bytes()
+        started = asyncio.Event()
+        calls = []
+
+        async def blocked(request):
+            calls.append(request)
+            started.set()
+            await asyncio.Event().wait()
+
+        task = asyncio.create_task(self.catalog.sync(transport=httpx.MockTransport(blocked)))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            self.assertTrue(self.catalog.syncing)
+            with self.assertRaises(CatalogSyncBusy):
+                await self.catalog.sync(transport=httpx.MockTransport(blocked))
+            self.assertEqual(len(calls), 1)
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertFalse(self.catalog.syncing)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.catalog.document, json.loads(before))
+
+    async def test_total_timeout_releases_lock_and_preserves_snapshot(self):
+        self.path.write_text(json.dumps(self.catalog.document))
+        before = self.path.read_bytes()
+
+        async def blocked(request):
+            await asyncio.Event().wait()
+
+        with patch("backend.model_catalog.SYNC_TIMEOUT_SECONDS", 0.02):
+            with self.assertRaises(TimeoutError):
+                await self.catalog.sync(transport=httpx.MockTransport(blocked))
+        self.assertFalse(self.catalog.syncing)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.catalog.document, json.loads(before))
+
+    async def test_failed_atomic_write_does_not_replace_memory_or_disk(self):
+        self.path.write_text(json.dumps(self.catalog.document))
+        before = self.path.read_bytes()
+
+        def upstream(request):
+            if str(request.url) == CATALOG_URL:
+                return httpx.Response(200, json={"models": [{"slug": "new-model", "default_reasoning_level": "low",
+                    "supported_reasoning_levels": [{"effort": "low"}]}]})
+            return httpx.Response(200, text="reasoning.effort supports low.")
+
+        with patch("backend.model_catalog.os.replace", side_effect=OSError("synthetic-private-path")):
+            with self.assertRaises(OSError):
+                await self.catalog.sync(transport=httpx.MockTransport(upstream))
+        self.assertFalse(self.catalog.syncing)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(self.catalog.document, json.loads(before))
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
 
 
 class CatalogApiTests(AccessApiFixture):
