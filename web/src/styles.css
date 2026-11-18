@@ -1573,7 +1573,7 @@ html:has(.usage-page), .usage-page, .usage-page * { scrollbar-color: #55545c #1b
 .usage-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 16px; }
 .usage-toolbar select { width: auto; max-width: 190px; min-height: 34px; font-size: 12px; }
 .usage-search { position: relative; display: flex; align-items: center; min-width: 200px; flex: 1; }
-.usage-search svg { position: absolute; left: 11px; color: var(--muted); }
+.usage-search svg { position: absolute; top: 50%; left: 11px; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
 .usage-search input { width: 100%; padding-left: 34px; min-height: 34px; font-size: 12px; }
 .usage-popover { position: relative; font-size: 12px; }
 .usage-popover summary { display: flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid var(--control); border-radius: 6px; padding: 8px 10px; cursor: pointer; min-height: 34px; list-style: none; }
