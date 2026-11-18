@@ -38,6 +38,10 @@ class Reconciliation(Input):
     reason: str = Field(min_length=1, max_length=300)
 
 
+class FreeReconciliation(Input):
+    request_ids: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(min_length=1)
+
+
 RateValue = Annotated[Decimal, Field(ge=0, le=1000000, decimal_places=6)]
 
 
@@ -193,6 +197,11 @@ def build_router(main):
     def reconcile(key_id: str, payload: Reconciliation):
         with errors():
             return existing(key_id).reconcile(payload.request_id, payload.amount_usd, payload.reason, 'managed-admin', key_id=key_id)
+
+    @router.post('/keys/{key_id}/reconcile-free')
+    def reconcile_free(key_id: str, payload: FreeReconciliation):
+        with errors():
+            return existing(key_id).reconcile_free(key_id, payload.request_ids, 'managed-admin')
 
     @router.put('/rates/{model:path}')
     def set_rate(model: str, payload: Rate):

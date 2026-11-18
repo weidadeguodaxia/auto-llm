@@ -105,6 +105,22 @@ class QuotaTests(unittest.TestCase):
         self.q.admit('a', 'next')
         self.assertEqual(self.q.list_pending('a')[0]['request_id'], 'lost-write')
 
+    def test_batch_free_reconciliation_is_atomic_and_scoped(self):
+        for key, request in [('a', 'one'), ('a', 'two'), ('b', 'other')]:
+            self.q.admit(key, request)
+            self.q.pending(request)
+        self.error('quota_request_not_found', 404, self.q.reconcile_free, 'a', ['one', 'other'], 'admin')
+        self.assertEqual(self.q.status('a')['pending_count'], 2)
+        self.error('quota_invalid', 400, self.q.reconcile_free, 'a', ['one', 'one'], 'admin')
+        self.assertEqual(self.q.reconcile_free('a', ['one', 'two'], 'admin'), {'count': 2})
+        self.assertEqual(self.q.status('a')['pending_count'], 0)
+        self.assertEqual(self.q.status('b')['pending_count'], 1)
+        self.assertEqual(self.q.status('a')['windows']['5h']['used_usd'], '0')
+        events = [event for event in self.q.audit('a') if event['action'] == 'reconcile']
+        self.assertEqual(len(events), 2)
+        self.assertTrue(all(event['amount_usd'] == '0' and event['actor'] == 'admin' for event in events))
+        self.error('quota_request_conflict', 409, self.q.reconcile_free, 'a', ['one'], 'admin')
+
     def test_pending_reconcile_ownership_and_explicit_recovery(self):
         self.q.admit('a', 'first')
         self.q.admit('a', 'second')

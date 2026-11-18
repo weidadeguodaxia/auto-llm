@@ -108,6 +108,21 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
       setQuotaActionError(`${(err as Error).message}。${uncertain ? "请重新读取额度并核实结果后再操作。" : "请检查输入后重试。"}`);
     } finally { setQuotaBusy(false); }
   };
+  async function reconcileFree(item: VirtualKey) {
+    setQuotaBusy(true); setQuotaActionError(""); setQuotaNotice("");
+    try {
+      const path = `/api/quota/keys/${encodeURIComponent(item.id)}`;
+      const pending = await api<{ requests: { request_id: string }[] }>(`${path}/pending`);
+      if (!pending.requests.length) { setQuotaNotice(`「${item.name}」没有待核账记录。`); setQuotaRevision(n => n + 1); return; }
+      if (!window.confirm(`将「${item.name}」当前 ${pending.requests.length} 笔待核账记录全部按 $0 核账，不扣除额度？上游仍可能产生费用。`)) return;
+      const result = await api<{ count: number }>(`${path}/reconcile-free`, { request_ids: pending.requests.map(r => r.request_id) }, "POST");
+      setQuotaNotice(`「${item.name}」已将 ${result.count} 笔记录按不扣费核账。`);
+      setQuotaRevision(n => n + 1);
+    } catch (err) {
+      setQuotaActionError(`${(err as Error).message}。请刷新额度并核实结果后再操作。`);
+      setQuotaRevision(n => n + 1);
+    } finally { setQuotaBusy(false); }
+  }
   const [guide, setGuide] = useState<VirtualKey | null>(null);
   const [guideOs, setGuideOs] = useState<"macOS" | "Windows" | "Linux">("Linux");
   useEffect(() => {
@@ -261,6 +276,8 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
             {quotaError || (quota ? `${quota.enabled ? "额度拦截已开启" : "额度拦截未开启"} · 已用占比${quotaReadAt ? ` · 更新于 ${quotaReadAt.toLocaleTimeString()}` : ""}` : "正在读取套餐额度…")}
           </p><button disabled={quotaLoading} onClick={() => setQuotaRevision(n => n + 1)}><RotateCcw size={14} />{quotaLoading ? "读取中…" : "刷新额度"}</button>
         </div>}
+        {!providersView && quotaActionError && <p role="alert" className="error">{quotaActionError}</p>}
+        {!providersView && quotaNotice && <p role="status" className="saved">{quotaNotice}</p>}
         {providersView && <div className="provider-type-tabs" role="tablist" aria-label="服务商类型"><button role="tab" aria-selected="true" aria-controls="provider-list-openai" id="provider-type-openai">OpenAI</button></div>}
         {providersView ? <div id="provider-list-openai" role="tabpanel" aria-labelledby="provider-type-openai">
           {!data.providers.length ? <div className="empty-row"><p>尚未添加服务商。</p><p>添加服务商后，即可使用同类型全局映射并授权给客户端。</p></div> : data.providers.map((item) => <button key={item.id} className={`access-list-row ${selected === item.id ? "selected" : ""}`} disabled={busy} onClick={() => startProvider(item)}><span className="row-identity"><b>{item.name}</b><small>{item.base_url}</small></span><span className={item.enabled ? "status" : "status off"}>{item.enabled ? "已启用" : "已停用"}</span></button>)}
@@ -271,7 +288,7 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
             <td className="quota-column"><QuotaPercent window={itemQuota?.windows["5h"]} period="5h" loading={quotaLoading} /></td>
             <td className="quota-column"><QuotaPercent window={itemQuota?.windows["7d"]} period="7d" loading={quotaLoading} /></td>
             <td><span className={item.enabled ? "status" : "status off"}>{item.enabled ? "已启用" : "已停用"}</span></td>
-            <td><div className="key-table-actions"><button disabled={busy || quotaLoading || !itemQuota} onClick={() => { setQuotaKey(item); setQuotaActionError(""); setQuotaNotice(""); setQuotaStale(false); }}>套餐</button><button disabled={busy} onClick={() => openGuide(item)}><Terminal size={15} />使用密钥</button><button disabled={busy} onClick={() => void toggleKey(item)}><Power size={15} />{item.enabled ? "停用" : "启用"}</button><button disabled={busy} onClick={() => startKey(item)}><Pencil size={15} />编辑</button><button disabled={busy} onClick={() => void removeKey(item)}><Trash2 size={15} />删除</button></div></td>
+            <td><div className="key-table-actions">{!!itemQuota?.pending_count && <button disabled={busy || quotaBusy || quotaLoading} onClick={() => void reconcileFree(item)}>核账</button>}<button disabled={busy || quotaBusy || quotaLoading || !itemQuota} onClick={() => { setQuotaKey(item); setQuotaActionError(""); setQuotaNotice(""); setQuotaStale(false); }}>套餐</button><button disabled={busy} onClick={() => openGuide(item)}><Terminal size={15} />使用密钥</button><button disabled={busy} onClick={() => void toggleKey(item)}><Power size={15} />{item.enabled ? "停用" : "启用"}</button><button disabled={busy} onClick={() => startKey(item)}><Pencil size={15} />编辑</button><button disabled={busy} onClick={() => void removeKey(item)}><Trash2 size={15} />删除</button></div></td>
           </tr>; })}
         </tbody></table></div>}
       </section>

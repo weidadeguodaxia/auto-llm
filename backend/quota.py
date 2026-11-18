@@ -294,6 +294,21 @@ class QuotaStore:
             if self._finish(db, row, amount, 'pending'):
                 _audit(db, row['key_id'], 'reconcile', reason=reason, actor=actor, request_id=request_id, amount_usd=amount)
 
+    def reconcile_free(self, key_id, request_ids, actor):
+        _text(key_id, 'key_id')
+        _text(actor, 'actor')
+        if not request_ids or len(set(request_ids)) != len(request_ids):
+            raise QuotaError('quota_invalid', 400)
+        with self._transaction(write=True) as db:
+            rows = [self._request(db, request_id, key_id) for request_id in request_ids]
+            if any(row['state'] != 'pending' for row in rows):
+                raise QuotaError('quota_request_conflict', 409)
+            for row in rows:
+                self._finish(db, row, '0', 'pending')
+                _audit(db, key_id, 'reconcile', reason='管理员一键核账：不扣费', actor=actor,
+                       request_id=row['request_id'], amount_usd='0')
+        return {'count': len(rows)}
+
     def audit(self, key_id, limit=50):
         """Newest first; key_id=None selects global plan changes only."""
         if type(limit) is not int or not 1 <= limit <= 1000:
