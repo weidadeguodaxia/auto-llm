@@ -156,9 +156,16 @@ QUOTA_SCHEMA = (
     "reason TEXT, actor TEXT, document TEXT NOT NULL)",
     "CREATE INDEX quota_key_audit ON quota_audit(key_id,id DESC)",
 )
+INTEGRATION_TOKEN_SCHEMA = (
+    "CREATE TABLE integration_token (id INTEGER PRIMARY KEY CHECK(id=1), "
+    "digest BLOB NOT NULL CHECK(typeof(digest)='blob' AND length(digest)=32), updated_at TEXT NOT NULL)",
+)
 MIGRATIONS = {
-    "config": (Migration(1, "configuration_revisions",
-                         (*CONFIG_SCHEMA, "INSERT INTO state VALUES (1,NULL)"), CONFIG_SCHEMA),),
+    "config": (
+        Migration(1, "configuration_revisions",
+                  (*CONFIG_SCHEMA, "INSERT INTO state VALUES (1,NULL)"), CONFIG_SCHEMA),
+        Migration(2, "integration_token", INTEGRATION_TOKEN_SCHEMA, (*CONFIG_SCHEMA, *INTEGRATION_TOKEN_SCHEMA)),
+    ),
     "key_vault": (Migration(1, "encrypted_credentials",
                             (*VAULT_SCHEMA, "INSERT INTO vault_metadata VALUES (1,:key_check)"), VAULT_SCHEMA),),
     "usage": (

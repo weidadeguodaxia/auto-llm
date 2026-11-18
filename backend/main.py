@@ -1583,6 +1583,9 @@ app.include_router(build_quota_router(sys.modules[__name__]))
 from backend.usage_api import build_usage_router
 app.include_router(build_usage_router(sys.modules[__name__]))
 
+from backend.integration_api import build_router as build_integration_router
+app.include_router(build_integration_router(sys.modules[__name__]))
+
 from backend.model_catalog_api import build_model_catalog_router
 app.include_router(build_model_catalog_router(sys.modules[__name__]))
 app.add_middleware(UsageMiddleware, identity=_usage_identity, store=lambda: _usage_store())

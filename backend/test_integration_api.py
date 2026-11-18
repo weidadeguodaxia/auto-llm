@@ -1,0 +1,166 @@
+"""Only synthetic credentials, temporary stores and in-process HTTP."""
+from hashlib import sha256
+from unittest.mock import patch
+
+from backend.config_store import ConfigStore
+from backend.security import Security, SecuritySettings
+from backend.test_access_api import AccessApiFixture, main
+
+SETTINGS = "/api/settings/integration-token"
+API = "/api/integration"
+
+
+def auth(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+class IntegrationApiTests(AccessApiFixture):
+    async def issue(self):
+        if self.csrf is None:
+            await self.login()
+        response = await self.client.post(SETTINGS, headers=self.write_headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        return response.json()["token"]
+
+    async def test_token_lifecycle_storage_and_boundaries(self):
+        keys_path = API + "/virtual-keys"
+        self.assertEqual((await self.client.get(SETTINGS)).status_code, 401)
+        self.assertEqual((await self.client.post(SETTINGS)).status_code, 401)
+        await self.login()
+        self.assertEqual((await self.client.post(SETTINGS)).status_code, 403)
+        self.assertEqual((await self.client.delete(SETTINGS)).status_code, 403)
+        self.assertEqual((await self.client.get(keys_path)).status_code, 401)
+        key = await self.make_key(name="业务")
+        self.assertEqual((await self.client.get(keys_path, headers=auth(key["api_key"]))).status_code, 401)
+        token = await self.issue()
+        self.assertEqual(self.config_store.integration_token()[0], sha256(token.encode()).digest())
+        self.assertNotIn(token.encode(), self.config_store.path.read_bytes())
+        with patch.object(main, "CONFIG_STORE", ConfigStore(self.config_store.path)) as restored:
+            try:
+                listed = await self.client.get(keys_path, headers=auth(token))
+                self.assertEqual(listed.status_code, 200)
+            finally:
+                restored.close()
+        self.assertEqual(set(listed.json()["virtual_keys"][0]), {"id", "name", "enabled", "created_at"})
+        self.assertNotIn(key["api_key"], listed.text)
+        status = await self.client.get(SETTINGS)
+        self.assertEqual(set(status.json()), {"configured", "updated_at"})
+        self.assertNotIn(token, status.text)
+        self.assertEqual((await self.models(token)).status_code, 401)
+        self.assertEqual((await self.client.get(keys_path, headers=[("Authorization", "Bearer " + token)] * 2)).status_code, 401)
+        self.assertEqual((await self.client.post(SETTINGS, headers={
+            **self.write_headers, "Origin": "https://other.example.test"})).status_code, 403)
+        new = await self.issue()
+        self.assertNotEqual(token, new)
+        self.assertEqual((await self.client.get(keys_path, headers=auth(token))).status_code, 401)
+        revoked = await self.client.delete(SETTINGS, headers=self.write_headers)
+        self.assertEqual(revoked.json(), {"configured": False, "updated_at": None})
+        self.assertEqual((await self.client.get(keys_path, headers=auth(new))).status_code, 401)
+        self.client.cookies.clear()
+        self.assertEqual((await self.client.get("/api/access", headers=auth(token))).status_code, 401)
+        self.assertEqual((await self.client.get(SETTINGS, headers=auth(token))).status_code, 401)
+        with patch.object(main, "SECURITY", Security(SecuritySettings())):
+            self.assertEqual((await self.client.get(keys_path, headers=auth(new))).status_code, 404)
+            self.assertEqual((await self.client.get(SETTINGS)).status_code, 409)
+        self.assertEqual(self.calls, [])
+
+    async def test_selectors_stats_and_quota_do_not_leak_secrets_or_other_keys(self):
+        first = await self.make_key(name="统计")
+        second = await self.make_key(name="另一个")
+        key_id, second_id = first["virtual_key"]["id"], second["virtual_key"]["id"]
+        token = await self.issue()
+        self.client.cookies.clear()
+        usage, quota = main._usage_store(), main._quota_store()
+        self.addCleanup(usage.close)
+        for i, (time, row_id, tokens) in enumerate(((15, key_id, 4), (3601, key_id, 20), (3601, second_id, 500),
+                                                       (8001, key_id, 1000))):
+            usage.record(dict(id=str(i), created_at=time, key_id=row_id, key_name="旧名称",
+                              status=200, outcome="completed", input_tokens=tokens, output_tokens=1,
+                              user_agent="private-agent", cost_usd=2.50))
+        usage.writer.run(lambda db: db.execute("INSERT INTO quota_settings VALUES(1,1)").rowcount)
+        plan = quota.save_plan(None, "集成套餐", 10, 40)
+        quota.assign(key_id, plan["id"])
+        quota.admit(key_id, "settled")
+        quota.settle("settled", "2.5")
+
+        async def post(path, payload):
+            return await self.client.post(API + path, headers=auth(token), json=payload)
+
+        for selector in ({"key_name": "统计"}, {"key_id": key_id}, {"api_key": first["api_key"]}):
+            result = await post("/usage", {**selector, "start": 0, "end": 7200})
+            self.assertEqual(result.status_code, 200, result.text)
+            stats = result.json()["stats"]
+            self.assertEqual((stats["total"], stats["input_tokens"], stats["cost_usd"]), (2, 24, 5))
+            result = await post("/quota", selector)
+            self.assertEqual(result.status_code, 200, result.text)
+            body = result.json()
+            self.assertEqual((body["enabled"], body["effective_plan"], body["windows"]["5h"]["remaining_usd"]),
+                             (True, plan, "7.5"))
+            self.assertIsInstance(body["windows"]["7d"]["expires_at"], int)
+            self.assertNotIn(first["api_key"], result.text)
+
+        disabled = self.key_payload(name="统计", models=[])
+        disabled.pop("expected_revision")
+        disabled["enabled"] = False
+        self.access.update_key(second_id, disabled, self.access.revision)
+        self.assertEqual((await post("/quota", {"key_name": "统计"})).status_code, 409)
+        result = await post("/quota", {"api_key": second["api_key"]})
+        self.assertEqual((result.status_code, result.json()["virtual_key"]["enabled"]), (200, False))
+        self.assertEqual(result.json()["effective_plan_id"], "default")
+        self.assertEqual((await self.models(second["api_key"])).status_code, 401)
+        self.assertEqual((await post("/quota", {"key_id": "missing"})).status_code, 404)
+        self.assertEqual((await post("/quota", {"api_key": "unknown"})).status_code, 404)
+        for payload in ({"api_key": first["api_key"], "key_name": "统计"},
+                        {"api_key": "bad-key" * 600}, {"api_key": {"value": first["api_key"]}},
+                        {"api_key": first["api_key"], "unknown": token}, {}):
+            invalid = await post("/quota", payload)
+            self.assertEqual(invalid.status_code, 422, invalid.text)
+            self.assertEqual(invalid.headers["cache-control"], "no-store")
+            self.assertNotIn(first["api_key"], invalid.text)
+            self.assertNotIn(token, invalid.text)
+
+    async def test_reset_is_scoped_confirmed_and_audited_without_clearing_history(self):
+        first, second = await self.make_key(name="甲"), await self.make_key(name="乙")
+        a, b = first["virtual_key"]["id"], second["virtual_key"]["id"]
+        token = await self.issue()
+        quota, usage = main._quota_store(), main._usage_store()
+        self.addCleanup(usage.close)
+        plan = quota.save_plan(None, "自定义", 20, 80)
+        quota.assign(b, plan["id"])
+        for key in (a, b):
+            quota.admit(key, key + "-settled")
+            quota.settle(key + "-settled", 5)
+        quota.admit(a, "pending")
+        quota.pending("pending")
+        usage.record(dict(id="historic", created_at=10, key_id=a, key_name="甲"))
+        reason = "合成集成测试"
+
+        async def reset(path, payload, headers=None):
+            return await self.client.post(API + "/quota/" + path, json={"reason": reason, **payload},
+                                          headers=auth(token) if headers is None else headers)
+
+        def used(key, period):
+            return quota.status(key)["windows"][period]["used_usd"]
+
+        body = {"key_name": "甲", "period": "5h"}
+        self.assertEqual((await reset("reset", {**body, "confirm": True}, self.write_headers)).status_code, 401)
+        for confirm in (False, "true", 1):
+            self.assertEqual((await reset("reset", {**body, "confirm": confirm})).status_code, 422)
+        self.assertEqual((await reset("reset-all", {"confirm": True})).status_code, 422)
+        self.assertEqual((await reset("reset-all", {"confirm": True, "plan_id": "missing"})).status_code, 404)
+        self.assertEqual((used(a, "5h"), used(b, "5h")), ("5", "5"))
+        self.assertEqual((await reset("reset", {**body, "confirm": True})).status_code, 200)
+        self.assertEqual((used(a, "5h"), used(a, "7d"), used(b, "5h")), ("0", "5", "5"))
+        self.assertEqual(quota.audit(a)[0]["actor"], "integration-api")
+        self.assertEqual(quota.audit(a)[0]["reason"], reason)
+        result = await reset("reset-all", {"confirm": True, "plan_id": plan["id"]})
+        self.assertEqual((result.status_code, result.json()), (200, {"count": 1}))
+        self.assertEqual((used(a, "7d"), used(b, "7d")), ("5", "0"))
+        result = await reset("reset", {"confirm": True, "period": "all", "api_key": first["api_key"]})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(quota.status(a)["pending_count"], 1)
+        self.assertIsNone(quota.status(a)["windows"]["7d"]["expires_at"])
+        self.assertEqual(usage.key_stats(a, start=0, end=100)["total"], 1)
+        result = await reset("reset-all", {"confirm": True, "plan_id": None})
+        self.assertEqual(result.json(), {"count": 2})

@@ -103,7 +103,8 @@ class MigrationTests(unittest.TestCase):
 
     def test_jump_executes_every_missing_step_in_order_and_is_idempotent(self):
         db = self.connect()
-        m.migrate_connection(db, "config", create=True)
+        with patch.dict(m.MIGRATIONS, {"config": self.extra_chain()[:1]}):
+            m.migrate_connection(db, "config", create=True)
         with patch.dict(m.MIGRATIONS, {"config": self.extra_chain()}):
             result = m.migrate_connection(db, "config")
             self.assertEqual((result.from_version, result.to_version, result.applied), (1, 3, (2, 3)))
@@ -145,12 +146,13 @@ class MigrationTests(unittest.TestCase):
             m.migrate_connection(db, "config", create=True)
         self.assertEqual(m._schema(db, history=True), {})
         self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
-        self.assertEqual(m.migrate_connection(db, "config", create=True).applied, (1,))
+        self.assertEqual(m.migrate_connection(db, "config", create=True).applied, (1, 2))
 
     def test_post_step_schema_validation_and_transaction_controls_fail_closed(self):
         db = self.connect()
-        m.migrate_connection(db, "config", create=True)
         first, second, _ = self.extra_chain()
+        with patch.dict(m.MIGRATIONS, {"config": (first,)}):
+            m.migrate_connection(db, "config", create=True)
         for statements in ((second.statements[0],), ("COMMIT",), ("PRAGMA user_version=99",)):
             with self.subTest(statements=statements):
                 bad = replace(second, statements=statements, schema=first.schema)
@@ -186,7 +188,7 @@ class MigrationTests(unittest.TestCase):
         changes = (
             "UPDATE schema_migrations SET checksum='tampered'",
             "UPDATE schema_migrations SET kind='other'",
-            "UPDATE schema_migrations SET version=99",
+            "UPDATE schema_migrations SET version=99 WHERE version=1",
             "UPDATE schema_migrations SET applied_at='invalid'",
             "DELETE FROM schema_migrations",
             "PRAGMA user_version=99",
@@ -232,7 +234,21 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(store.revision, 1)
         self.assertEqual(store.load(), {"models": [{"id": "sol"}]})
         self.assertEqual(db.execute("SELECT * FROM revisions").fetchall(), before)
-        self.assertEqual([r[3] for r in self.rows(db)], [1])
+        self.assertEqual([r[3] for r in self.rows(db)], [1, 0])
+        self.assertIsNone(store.integration_token())
+
+    def test_tracked_config_v1_upgrades_with_token_disabled_and_revisions_intact(self):
+        path = self.paths["config"]
+        with patch.dict(m.MIGRATIONS, {"config": m.MIGRATIONS["config"][:1]}):
+            old_store = ConfigStore(path)
+            old_store.save({"models": [{"id": "sol"}]}, expected_revision=0)
+            old_store.close()
+        result = m.migrate_database("config", path)
+        self.assertEqual((result.from_version, result.applied), (1, (2,)))
+        store = ConfigStore(path)
+        self.addCleanup(store.close)
+        self.assertEqual((store.revision, store.load(), store.integration_token()),
+                         (1, {"models": [{"id": "sol"}]}, None))
 
     def test_baseline_schema_checks_types_constraints_indexes_and_extra_objects(self):
         bad_schemas = (
@@ -499,7 +515,7 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(output["achieved_targets"]["config"], None)
             self.assertEqual(self.paths["config"].read_bytes(), before)
         code, output = self.cli("--apply")
-        self.assertEqual((code, output["achieved_targets"]["config"]), (0, 1))
+        self.assertEqual((code, output["achieved_targets"]["config"]), (0, 2))
         for kind in ("usage", "continuations", "key_vault"):
             result = next(r for r in output["results"] if r["kind"] == kind)
             self.assertEqual(result["status"], "not-created")

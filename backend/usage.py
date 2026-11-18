@@ -138,6 +138,11 @@ class UsageStore:
     def close(self):
         self.writer.close()
 
+    def key_stats(self, key_id, *, start, end):
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            return usage_rollup.stats(db, start, end, " AND key_id = ?", [key_id])
+
     def query(self, *, start, end, status="all", search="", model="", key_id="", endpoint="", request_type="", page=1, page_size=50):
         where, args = ["created_at >= ?", "created_at <= ?"], [start, end]
         # Statistics use exactly the same predicates as the visible rows.

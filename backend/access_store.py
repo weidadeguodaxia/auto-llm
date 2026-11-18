@@ -450,13 +450,16 @@ class AccessStore:
             snapshot["virtual_keys"] = [item for item in snapshot["virtual_keys"] if item["id"] != key_id]
         return self._mutate(expected_revision, operation, validate)
 
-    def authenticate(self, token: str, snapshot: dict | None = None) -> dict:
+    def find_key(self, token: str, snapshot: dict | None = None) -> dict | None:
         if not _valid_key(token) or not token.startswith("sk-auto-") or len(token) < 40:
-            raise AccessStoreError("invalid_key")
+            return None
         digest = hashlib.sha256(token.encode("ascii")).hexdigest()
         current = self.snapshot() if snapshot is None else snapshot
-        found = next((key for key in current["virtual_keys"]
-                      if hmac.compare_digest(key["key_digest"], digest)), None)
+        return next((deepcopy(key) for key in current["virtual_keys"]
+                     if hmac.compare_digest(key["key_digest"], digest)), None)
+
+    def authenticate(self, token: str, snapshot: dict | None = None) -> dict:
+        found = self.find_key(token, snapshot)
         if found is None or not found["enabled"]:
             raise AccessStoreError("invalid_key")
-        return deepcopy(found)
+        return found

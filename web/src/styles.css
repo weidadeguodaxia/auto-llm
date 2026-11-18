@@ -1469,6 +1469,9 @@ label,
   .connection-save-actions > button, .connection-conflict button { min-height: 44px; }
 }
 .connection-settings > .connection-policy { grid-column: 1 / -1; }
+.integration-token-display { display: grid; gap: 8px; max-width: 40rem; margin: 16px 0; }
+.integration-token-display input { width: 100%; min-width: 0; }
+.integration-token-display > div { display: flex; flex-wrap: wrap; gap: 8px; }
 .connection-settings .connection-policy .policy-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 32px; }
 @media (max-width: 700px) { .connection-settings .connection-policy .policy-list { grid-template-columns: 1fr; } }
 

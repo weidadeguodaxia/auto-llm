@@ -44,9 +44,10 @@ import ClassifierConnectionEditor from "./ClassifierConnectionEditor";
 import AccessManagement, { ModelMappingEditor } from "./AccessManagement";
 import QuotaManagement from "./QuotaManagement";
 import SystemUpdate from "./SystemUpdate";
+import IntegrationSettings from "./IntegrationSettings";
 import { version as appVersion } from "../package.json";
 
-type View = "overview" | "rules" | "models" | "fallback" | "observability" | "providers" | "keys" | "usage" | "updates" | "quota";
+type View = "overview" | "rules" | "models" | "fallback" | "observability" | "providers" | "keys" | "usage" | "updates" | "quota" | "integration";
 const views = [
   { id: "overview", label: "路由试验台", icon: Activity },
   { id: "rules", label: "策略管理", icon: GitBranch },
@@ -57,6 +58,7 @@ const views = [
   { id: "usage", label: "使用统计", icon: Activity },
   { id: "fallback", label: "决策模型设置", icon: Settings2 },
   { id: "observability", label: "运行记录", icon: ListTree },
+  { id: "integration", label: "API 设置", icon: KeyRound },
   { id: "updates", label: "系统更新", icon: ArrowUpToLine },
 ] as const;
 const TIERS: Tier[] = ["SIMPLE", "MEDIUM", "COMPLEX", "REASONING"];
@@ -193,7 +195,7 @@ export default function App() {
           </svg>
         </a>
         <nav>
-          {views.filter((item) => auth?.mode === "managed" || !["providers", "keys", "quota", "updates"].includes(item.id)).map(({ id, label, icon: Icon }) => (
+          {views.filter((item) => auth?.mode === "managed" || !["providers", "keys", "quota", "updates", "integration"].includes(item.id)).map(({ id, label, icon: Icon }) => (
             <a
               key={id}
               href={`#${id}`}
@@ -225,7 +227,7 @@ export default function App() {
       </aside>}
       <main>
         {showNavigation && <select className="mobile-navigation" aria-label="页面导航" value={view} onChange={(event) => navigate(event.target.value as View)}>
-          {views.filter((item) => auth?.mode === "managed" || !["providers", "keys", "quota", "updates"].includes(item.id)).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          {views.filter((item) => auth?.mode === "managed" || !["providers", "keys", "quota", "updates", "integration"].includes(item.id)).map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
         </select>}
         <header className="topbar">
           <a href="#overview" className="wordmark">
@@ -247,6 +249,10 @@ export default function App() {
         <div className="canvas">
           {auth?.mode === "managed" && !auth.authenticated ? (
             <Login configured={auth.configured} notice={authNotice} onLogin={loggedIn} />
+          ) : showNavigation && view === "integration" ? (
+            auth?.mode === "managed" ? <IntegrationSettings /> : (
+              <section className="panel load-state"><h1>需要管理模式</h1><p>专用 API Token 仅向已登录的管理员开放。</p></section>
+            )
           ) : showNavigation && view === "updates" ? (
             auth?.mode === "managed" ? <SystemUpdate /> : (
               <section className="panel load-state"><h1>需要管理模式</h1><p>系统更新仅向已登录的管理员开放。</p></section>

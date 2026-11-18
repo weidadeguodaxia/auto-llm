@@ -156,7 +156,7 @@ class QuotaStore:
                            'plan_id=excluded.plan_id', (key_id, plan_id))
             _audit(db, key_id, 'assign', before=before, after=plan_id)
 
-    def _snapshot(self, db, key_id, now):
+    def _snapshot(self, db, key_id, now, *, include_plan=False):
         assigned = self._assignment(db, key_id)
         plan = self._plan(db, assigned or DEFAULT_PLAN_ID)
         active = {r['period']: r for r in db.execute('SELECT * FROM quota_windows WHERE key_id=? AND active=1 '
@@ -166,12 +166,15 @@ class QuotaStore:
                            expires_at=active[p]['expires_at'] if p in active and active[p]['expires_at'] > 0 else None)
                    for p in PERIODS}
         counts = dict(db.execute("SELECT state,count(*) FROM quota_requests WHERE key_id=? AND state IN ('pending','inflight') GROUP BY state", (key_id,)))
-        return dict(key_id=key_id, plan_id=assigned, effective_plan_id=plan['id'], windows=windows, pending_count=counts.get('pending', 0),
-                    inflight_count=counts.get('inflight', 0)), active
+        status = dict(key_id=key_id, plan_id=assigned, effective_plan_id=plan['id'], windows=windows,
+                      pending_count=counts.get('pending', 0), inflight_count=counts.get('inflight', 0))
+        if include_plan:
+            status['effective_plan'] = plan
+        return status, active
 
-    def status(self, key_id):
+    def status(self, key_id, *, include_plan=False):
         with self._transaction() as db:
-            return self._snapshot(db, key_id, int(time.time()))[0]
+            return self._snapshot(db, key_id, int(time.time()), include_plan=include_plan)[0]
 
     @staticmethod
     def _enforce(status):

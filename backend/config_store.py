@@ -1,4 +1,4 @@
-"""Atomic, non-secret configuration revisions. This module stores no credentials."""
+"""Atomic configuration revisions and integration-token verifier; no plaintext credentials."""
 from __future__ import annotations
 
 import json
@@ -200,6 +200,21 @@ class ConfigStore:
         if active != highest:
             raise ConfigStoreError("corrupt")
         return active or 0
+
+    def integration_token(self) -> tuple[bytes, str] | None:
+        with self._lock:
+            return self._connection().execute(
+                "SELECT digest, updated_at FROM integration_token WHERE id=1"
+            ).fetchone()
+
+    def set_integration_token(self, value: tuple[bytes, str] | None) -> None:
+        with self._lock:
+            db = self._connection()
+            if value is None:
+                db.execute("DELETE FROM integration_token WHERE id=1")
+            else:
+                db.execute("INSERT INTO integration_token VALUES (1,?,?) "
+                           "ON CONFLICT(id) DO UPDATE SET digest=excluded.digest, updated_at=excluded.updated_at", value)
 
     @staticmethod
     def _decode(data: object) -> dict:
