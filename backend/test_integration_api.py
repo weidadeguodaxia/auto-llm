@@ -83,6 +83,44 @@ class IntegrationApiTests(AccessApiFixture):
                                                  json={"provision_keys": "false"})).status_code, 422)
         self.assertEqual(len(self.access.snapshot()["virtual_keys"]), 1)
 
+    async def test_virtual_key_options_require_provisioning_and_match_enabled_key_grants(self):
+        path = API + "/virtual-key-options"
+        regular = await self.issue()
+        self.assertEqual((await self.client.get(path)).status_code, 401)
+        self.assertEqual((await self.client.get(path, headers=auth(regular))).status_code, 403)
+        token = (await self.client.post(SETTINGS, json={"provision_keys": True},
+                                        headers=self.write_headers)).json()["token"]
+        self.client.cookies.clear()
+        h = auth(token)
+        self.access.create_provider({"id": "empty", "name": "未配置", "base_url": "https://empty.example.test/v1"},
+                                    self.access.revision)
+        self.access.update_provider("beta", {"model_whitelist": ["up-b-sol"]}, self.access.revision)
+        async def options(*ids):
+            return await self.client.get(path, params=[("provider_ids", i) for i in ids], headers=h)
+
+        rev = self.access.revision
+        providers = [{"id": "alpha", "name": "服务商甲"}, {"id": "beta", "name": "服务商乙"}]
+        for ids, policies in [
+                ([], []), (["alpha"], [("policy-alpha", "甲策略")]), (["beta"], [("policy-beta", "乙策略")]),
+                (["beta", "alpha"], [("policy-alpha", "甲策略"), ("policy-beta", "乙策略"), ("policy-mixed", "跨服务商策略")])]:
+            response = await options(*ids)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            self.assertEqual(response.json(), {"providers": providers,
+                             "policies": [{"id": i, "name": n} for i, n in policies]})
+        for ids in (["unknown"], ["empty"], ["alpha", "alpha"], [""]):
+            self.assertEqual((await options(*ids)).status_code, 422)
+        self.assertEqual(self.access.revision, rev)
+        payload = {"name": "集成", "auto_enabled": True, "policy_id": "policy-mixed", "provider_ids": ["beta", "alpha"]}
+        created = await self.client.post(API + "/virtual-keys", headers=h, json=payload)
+        self.assertEqual(created.status_code, 201)
+        self.assertEqual((await self.client.get(path, headers=auth(created.json()["api_key"]))).status_code, 401)
+        self.access.update_provider("beta", {"enabled": False}, self.access.revision)
+        self.assertEqual((await options()).json()["providers"], providers[:1])
+        self.assertEqual((await options("beta", "alpha")).status_code, 422)
+        self.assertEqual((await self.client.post(API + "/virtual-keys", headers=h, json=payload)).status_code, 422)
+        self.assertEqual(self.calls, [])
+
     async def test_provision_list_plans_patch_and_keep_secret_and_spend(self):
         await self.login()
         token = (await self.client.post(SETTINGS, json={"provision_keys": True},

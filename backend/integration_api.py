@@ -10,13 +10,14 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field, SecretStr, StrictBool, model_validator
 
 from backend.access_api import access_validator
+from backend.access_runtime import permitted_models
 from backend.access_store import AccessStoreError
 from backend.config_store import ConfigStoreError
 from backend.quota import DEFAULT_PLAN_ID
@@ -192,6 +193,24 @@ def build_router(main):
     def plans():
         with errors():
             return {"currency": "USD", "default_plan_id": DEFAULT_PLAN_ID, "plans": main._quota_store().plans()}
+
+    @router.get(prefix + "/virtual-key-options", dependencies=provisioning)
+    def virtual_key_options(provider_ids: Annotated[list[str] | None, Query()] = None):
+        selected = provider_ids or []
+        with errors(), main._access_config_lock:
+            snapshot = main._access_store().snapshot()
+            available = {p["id"]: {"id": p["id"], "name": p["name"]} for p in snapshot["providers"]
+                         if p["enabled"] and p["api_key"]}
+            if len(selected) != len(set(selected)) or not set(selected) <= available.keys():
+                raise HTTPException(422, "请选择有效且不重复的可用服务商 ID")
+            policies = []
+            if selected:
+                config, _ = main._config_snapshot()
+                for policy in config.policies:
+                    key = {"auto_enabled": True, "provider_ids": selected, "policy_id": policy.id}
+                    if set(policy.allowed_models) <= permitted_models(config, snapshot, key).keys():
+                        policies.append({"id": policy.id, "name": policy.name})
+            return {"providers": list(available.values()), "policies": policies}
 
     def save_key(payload, key_id=None):
         values = payload.model_dump(exclude_unset=True)

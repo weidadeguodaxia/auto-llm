@@ -11,6 +11,7 @@
 | 方法和路径 | JSON 请求体 | 返回 |
 | --- | --- | --- |
 | `GET /virtual-keys` | 无 | `virtual_keys`：`id`、`name`、`enabled`、`created_at`，包括已停用 Key；不返回明文或摘要 |
+| `GET /virtual-key-options` | 无；可重复传查询参数 `provider_ids`。需凭证管理权限 | `providers` 为可选服务商；`policies` 为当前选择可用的路由策略。每项仅含 `id` 和 `name` |
 | `POST /virtual-keys` | 必填 `name` 和非空 `provider_ids`；可加下文列出的授权字段。需凭证管理权限 | `201`：`virtual_key` 元数据及 `api_key`（仅此次返回新签发的完整 Key） |
 | `GET /plans` | 无 | `currency`、`default_plan_id`、`plans`：每项含 `id`、`name`、`limit_5h_usd`、`limit_7d_usd`，金额为十进制字符串 |
 | `PATCH /virtual-keys/{key_id}` | 凭证字段，或单独的 `{"plan_id":"套餐 ID"}`。需凭证管理权限 | `200`：`virtual_key`；修改套餐时另含 `plan_id`、`effective_plan_id`。不会轮换或返回 API Key |
@@ -21,9 +22,15 @@
 
 **`/usage`、`/quota` 和 `/quota/reset` 的选择字段三选一**：`{"key_name":"业务一"}`、`{"api_key":"<虚拟 API Key>"}` 或 `{"key_id":"<列表中的 ID>"}`。名称精确匹配、区分大小写；同名时返回 `409`，请改用 `key_id` 或 `api_key`。已停用的 Key 仍可查到历史和额度，但不能用于模型调用。
 
+### 选择服务商和自动优选策略
+
+1. 调用 `GET /api/integration/virtual-key-options` 获取已启用且已配置 Key 的服务商。未选服务商时 `policies` 为空，不默认授权全部服务商。此查询只读本地配置，不探测上游连通性。
+2. 如果需要自动优选，按勾选的服务商重新查询，例如 `GET /api/integration/virtual-key-options?provider_ids=provider-a&provider_ids=provider-b`。仅当所选服务商合起来能覆盖策略的**全部**候选模型时，策略才出现在 `policies` 中。列表为空表示不能用这组服务商启用自动优选；未知、不可用或重复的服务商 ID 返回 `422`。
+3. 将返回的实际 ID 用于 `POST /api/integration/virtual-keys`，例如 `{"name":"业务一","provider_ids":["provider-a","provider-b"],"auto_enabled":true,"policy_id":"policy-a"}`。不需要自动优选时省略 `auto_enabled` 和 `policy_id`。编辑已有凭证时同样可查询选项，通过 `PATCH` 提交所选字段；显式传 `auto_enabled: false` 可关闭自动优选。创建或启用凭证时会按当前配置重新校验，不能依靠过期的查询结果获得授权。
+
 ### 发放凭证并指定套餐
 
-1. `GET /plans` 获取可选套餐。**创建时默认跟随默认套餐**。如需指定套餐，可以先创建停用的凭证：`POST /virtual-keys`，例如 `{"name":"张三","provider_ids":["provider-a"],"enabled":false}`。服务商、映射及策略 ID 由管理员从已有配置提供；不会自动授权全部服务商。
+1. `GET /plans` 获取可选套餐。**创建时默认跟随默认套餐**。如需指定套餐，可以先创建停用的凭证：`POST /virtual-keys`，例如 `{"name":"张三","provider_ids":["provider-a"],"enabled":false}`。服务商和策略 ID 从上述选项接口获取；如要指定目录展示模型，映射 ID 仍由管理员提供。
 2. 从 `201` 响应中取得 `virtual_key.id` 和 `api_key`。将明文只交给目标用户或密钥管理系统，不要记录创建响应。集成接口不能重新读取既有 Key 的明文。创建不是幂等操作；超时后不要自动重发，先核对凭证列表。
 3. `PATCH /virtual-keys/{key_id}`，传 `{"plan_id":"从套餐列表获取的 ID"}`；传 `{"plan_id":null}` 恢复跟随默认套餐。换套餐不清零已用额度、不重开周期。
 4. 用同一 `PATCH` 传 `{"enabled":true}`，成功后再向用户交付 Key。也可更新 `name`、`provider_ids`、`model_ids`、`auto_enabled`、`policy_id`；省略的字段沿用原值，列表整体替换。启用自动优选要绑定有效策略，切换模式沿用管理界面的授权规则。套餐与凭证配置分库存放，**不要在同一 PATCH 中混传**，否则返回 `422` 且不执行。路径只放列表中的内部 `id`，不要放 Key 明文。
