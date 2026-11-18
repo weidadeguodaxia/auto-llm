@@ -128,6 +128,34 @@ class QuotaRuntimeTests(AccessApiFixture):
         self.assertTrue(status['blocked'])
         self.assertEqual(status['pending_count'], 1)
 
+    async def test_stream_search_without_final_counter_remains_pending(self):
+        from backend.test_streaming_api import sse
+        rate = {'input':1,'output':2,'cached_input':0,'cache_write':None}
+        self.usage.save_prices({'version':'fixture','models':{'up-a-sol':rate}})
+        self.enable(priced=False)
+        omit = False
+        async def respond(req):
+            self.assertIn({'type':'web_search'}, json.loads(req.content)['tools'])
+            if omit:
+                # Some gateways omit intermediate items from the terminal output.
+                wire = sse('response.web_search_call.searching',sequence_number=1) + response_event(usage=USAGE)
+            else:
+                wire = response_event(usage=USAGE, tool_usage={'web_search':{'num_requests':2}})
+            return httpx.Response(200,content=wire,headers={'content-type':'text/event-stream'})
+        self.handler(respond)
+        options = {'tools':[{'type':'web_search'}],'stream':True}
+        self.assertEqual((await self.request(**options)).status_code, 200)
+        self.assertEqual(self.rows(), [('settled','0.020009')])
+        with self.usage.connect() as db:
+            usd = db.execute('SELECT cost_usd FROM requests ORDER BY rowid DESC LIMIT 1').fetchone()[0]
+            self.assertAlmostEqual(usd, 0.020009)
+        omit = True
+        self.assertEqual((await self.request(**options)).status_code, 200)
+        self.assertEqual(self.rows()[-1], ('pending', None))
+        with self.usage.connect() as db:
+            self.assertIsNone(db.execute('SELECT cost_usd FROM requests ORDER BY rowid DESC LIMIT 1').fetchone()[0])
+        self.assertEqual((await self.request(**options)).status_code, 409)
+
     async def test_disabled_has_no_pricing_or_ledger_dependency_on_requests(self):
         with patch.object(main, '_quota_store', side_effect=AssertionError), patch.object(
                 quota_pricing, 'pricing_document', side_effect=AssertionError):

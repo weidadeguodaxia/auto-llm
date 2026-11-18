@@ -11,6 +11,7 @@ import httpx
 
 from backend.proxy import ProxyError, _MESSAGES, _finite_float, _invalid_constant, _unique_object
 from backend.tls import is_certificate_error
+from backend.quota_web_search import observes_search
 
 
 _NEWLINE = re.compile(rb"[\r\n]")
@@ -116,6 +117,8 @@ class SSEDecoder:
         if type(sequence) is int and sequence >= 0:
             self.sequence_number = max(self.sequence_number, sequence)
         response = body.get("response")
+        if self.quota is not None and observes_search(body):
+            self.quota.saw_search = True
         if kind in _TERMINAL:
             if (not isinstance(response, dict) or response.get("object") != "response"
                     or not isinstance(response.get("id"), str) or not response["id"]

@@ -91,6 +91,7 @@ class RequestQuota:
         self.amount = None  # None is unknown. Zero is a valid, known charge.
         self.admitted = False
         self.headers = {}
+        self.saw_search = False
 
     async def settled_headers(self):
         try:
@@ -123,7 +124,7 @@ class RequestQuota:
     def terminal(self, upstream_response):
         # Only validated Responses terminal bodies reach here, before public-model rewriting.
         try:
-            self.amount = quota_pricing.charge(self.rate, upstream_response)
+            self.amount = quota_pricing.charge(self.rate, upstream_response, saw_search=self.saw_search)
         except quota_pricing.QuotaPriceError:
             self.amount = None
 

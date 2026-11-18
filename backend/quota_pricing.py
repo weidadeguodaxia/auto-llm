@@ -146,8 +146,12 @@ def quote(document, upstream_model, body):
         if kind == 'image_generation' and not is_image:
             from backend.quota_image_tool import tool_quote
             rate['image_tool'] = tool_quote(document, tools)
+        elif kind == 'web_search' and not is_image:
+            from backend.quota_web_search import quote as search_quote
+            rate['web_search'] = search_quote(upstream_model, tools)
         elif kind in _HOSTED or (is_image and kind not in {'function', 'custom'}):
-            raise QuotaPriceError('此组合包含不支持结算的托管工具')
+            label = kind if kind in _HOSTED else '未知工具'
+            raise QuotaPriceError(f'该模型不支持结算此工具：{label}')
     if is_image and (body.get('output_format') == 'svg' or body.get('partial_images', 0) != 0):
         raise QuotaPriceError('暂不支持 SVG 或部分图像附加费用')
     items = body.get('input')
@@ -266,10 +270,11 @@ def _empty_tools(families):
     return True
 
 
-def charge(rate, upstream_response_body):
+def charge(rate, upstream_response_body, *, saw_search=False):
     response = upstream_response_body
     if isinstance(response, dict) and response.get('object') != 'response' and 'response' in response:
         response = response['response']
+    search_price = rate.get('web_search')
     actual = response.get('service_tier') if isinstance(response, dict) else None
     if actual in ('fast', 'priority') and 'fast' in rate:
         rate = {**rate['fast'], **({'image_tool': rate['image_tool']} if 'image_tool' in rate else {})}
@@ -288,6 +293,9 @@ def charge(rate, upstream_response_body):
             raise QuotaPriceError('生图响应包含不能归属到模型本身的费用')
         return image_charge(rate, usage)
     extra = Decimal(0)
+    if search_price is not None:
+        from backend.quota_web_search import charge as search_charge
+        extra = search_charge(search_price, response, saw_search)
     if 'image_tool' in rate:
         from backend.quota_image_tool import tool_charge
         extra = tool_charge(rate['image_tool'], response)

@@ -54,3 +54,9 @@ env_vars = ["AUTO_LLM_VIRTUAL_KEY"]
 ```
 
 连接后可问“我的 AutoLLM 套餐还剩多少？”。该工具只查询本 Key，默认连接正式 HTTPS 地址，不跟随重定向。多个 provider/Key 的环境中需显式选择对应的环境凭据，工具不能自行读取 Codex 的密钥库。
+
+## Codex 声明的网页搜索工具
+
+Codex 的自动优选请求可能同时声明 `function`、`namespace` 和正式版 `web_search`，即使这一轮只执行本地命令。AutoLLM 原样转发这些声明。搜索没有单独的声明费；正常完成、没有搜索迹象的响应只计模型 Token。AutoLLM 套餐按上游报告的模型 Token 计一次，另外按最终响应 `tool_usage.web_search.num_requests` 每次计 $0.01。该调用价采用 [OpenAI 工具价表](https://developers.openai.com/api/docs/pricing#tools)（2026-11-18，$10 / 1000 次），不根据输出项或流事件个数估算次数。打开网页等动作也可能报告 0 次计费搜索；这是套餐核算规则，不替代供应商账单。
+
+若已看到搜索、最终却没有有效计数，费用进入待核账；不按零扣款，不重放。流式和非流式共用这条规则。仅适配普通文本模型的正式版搜索；preview、涉及专门 8000 Token 收费规则的两个 mini 型号，以及未支持的托管工具组合仍在调用上游前拒绝。无须改动套餐或关闭 Codex 的网页搜索。
