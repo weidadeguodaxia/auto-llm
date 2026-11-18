@@ -193,6 +193,7 @@ class UsageCapture:
         """Pin official tier/tool rates after routing; never keep the request body."""
         from backend.pricing import catalog_name
         from backend.quota_pricing import QuotaPriceError, quote
+        from backend.vision_inputs import media_types
 
         document = self.price_snapshot
         if not document:
@@ -204,7 +205,7 @@ class UsageCapture:
         tool = isinstance(tools, list) and any(isinstance(t, dict) and t.get("type") == "image_generation" for t in tools)
         fast = body.get('service_tier') in ('fast', 'priority')
         search = isinstance(tools, list) and any(isinstance(t, dict) and t.get('type') == 'web_search' for t in tools)
-        if not dedicated and not tool and not fast and not search:
+        if not dedicated and not tool and not fast and not search and not media_types(body.get('input')):
             return  # Ordinary text statistics keep their existing estimation rules.
         self.fields["price_version"] = document.get("version")
         if search:
@@ -231,13 +232,9 @@ class UsageCapture:
         tools = extra.get("tools", [])
         if not isinstance(tools, list) or any(isinstance(tool, dict) and tool.get("type") in ("image_generation", "web_search", "web_search_preview", "file_search", "code_interpreter") for tool in tools):
             self.cost_supported = False
-        if isinstance(payload.input, list):
-            for item in payload.input:
-                content = item.get("content", [])
-                if isinstance(content, list) and any(isinstance(part, dict) and part.get("type") in (
-                    "input_image", "image_url", "input_audio", "audio", "input_file", "input_video",
-                ) for part in content):
-                    self.cost_supported = False
+        from backend.vision_inputs import media_types
+        if media_types(payload.input):
+            self.cost_supported = False
 
     def event(self, body):
         if not isinstance(body, dict):
@@ -287,6 +284,9 @@ class UsageCapture:
         if "web_search" in rate:
             self.fields["cost_note"] = "按模型 Token 和实际计费搜索次数估算（USD），非上游账单"
             return
+        if rate.get("vision_input"):
+            self.fields["cost_note"] = "按模型总输入（含图文）、缓存和输出 Token 估算（USD），非上游账单"
+            return
         self.fields["cost_note"] = ("按实际服务等级及官方 Token 价格估算（USD），非上游账单" if "fast" in rate
                                     else "按官方图像及适用的文本 Token 价格估算（USD），非上游账单")
 
@@ -301,7 +301,7 @@ class UsageCapture:
                            cached_tokens=count(details.get("cached_tokens")),
                            reasoning_tokens=count(output_details.get("reasoning_tokens")),
                            cache_write_tokens=count(details.get("cache_write_tokens", usage.get("cache_creation_input_tokens"))))
-        if any(details.get(name) or output_details.get(name) for name in ("audio_tokens", "image_tokens")):
+        if any(details.get(name) or output_details.get(name) for name in ("audio_tokens", "image_tokens", "video_tokens")):
             self.cost_supported = False
 
     def finish(self):

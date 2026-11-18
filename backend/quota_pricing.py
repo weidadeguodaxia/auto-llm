@@ -5,12 +5,17 @@ from contextlib import closing
 from decimal import Decimal, InvalidOperation
 import json
 
+from backend.vision_inputs import media_types, uses_vision_input_rate
 from backend.pricing import catalog_name
 from backend.sqlite_writer import open_database
 
 
 class QuotaPriceError(ValueError):
     pass
+
+
+class UnsupportedMedia(QuotaPriceError):
+    """Known input incompatibility; no ledger admission or business call."""
 
 
 def _money(value):
@@ -112,7 +117,6 @@ def model_rate(document, model):
 
 
 _STANDARD = ('default', 'standard', 'auto')
-_MEDIA = {'input_image', 'image_url', 'input_audio', 'audio', 'input_file', 'input_video'}
 _HOSTED = {'image_generation', 'web_search', 'web_search_preview', 'file_search', 'code_interpreter', 'computer_use_preview', 'computer', 'container', 'mcp'}
 
 
@@ -135,7 +139,19 @@ def quote(document, upstream_model, body):
     elif tier not in _STANDARD:
         raise QuotaPriceError('当前费率不支持此服务等级')
     is_image = rate.get('kind') == 'image'
-    media = _MEDIA - {'input_image', 'image_url'} if is_image else _MEDIA
+    media = media_types(body.get('input'))
+    vision = uses_vision_input_rate(upstream_model)
+    if media & {'input_audio', 'audio'}:
+        raise UnsupportedMedia('此 Responses 路由不支持原生音频输入；请先转写为文本')
+    if media & {'input_video', 'video_url'}:
+        raise UnsupportedMedia('此 Responses 路由不支持原生视频输入；请提交关键帧图片或字幕')
+    if media and not is_image and (not vision or rate['contract'] or rate.get('fast', {}).get('contract')):
+        label = '文件' if 'input_file' in media else '图片'
+        raise QuotaPriceError(f'此模型没有可核实的{label}输入费率；请选择支持视觉输入的模型')
+    if is_image and 'input_file' in media:
+        raise UnsupportedMedia('生图模型不接受文件输入；请提交图片或使用视觉模型读取文档')
+    if media and vision and not is_image:
+        rate['vision_input'] = True
     tools = body.get('tools', [])
     if not isinstance(tools, list):
         raise QuotaPriceError('工具列表无效')
@@ -154,17 +170,6 @@ def quote(document, upstream_model, body):
             raise QuotaPriceError(f'该模型不支持结算此工具：{label}')
     if is_image and (body.get('output_format') == 'svg' or body.get('partial_images', 0) != 0):
         raise QuotaPriceError('暂不支持 SVG 或部分图像附加费用')
-    items = body.get('input')
-    if isinstance(items, list):
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            for field in ('content', 'output'):
-                parts = item.get(field)
-                if isinstance(parts, list) and any(isinstance(p, dict) and p.get('type') in media for p in parts):
-                    raise QuotaPriceError('当前额度不支持多模态计费')
-            if item.get('type') in media:
-                raise QuotaPriceError('当前额度不支持多模态计费')
     return rate
 
 
@@ -274,6 +279,7 @@ def charge(rate, upstream_response_body, *, saw_search=False):
     response = upstream_response_body
     if isinstance(response, dict) and response.get('object') != 'response' and 'response' in response:
         response = response['response']
+    vision_input = rate.get('vision_input', False)
     search_price = rate.get('web_search')
     actual = response.get('service_tier') if isinstance(response, dict) else None
     if actual in ('fast', 'priority') and 'fast' in rate:
@@ -303,9 +309,18 @@ def charge(rate, upstream_response_body, *, saw_search=False):
     out_details = usage.get('output_tokens_details', {})
     if not isinstance(details, dict) or not isinstance(out_details, dict):
         raise QuotaPriceError('用量明细无效')
-    if any(d.get(k) for k in ('image_tokens', 'audio_tokens') for d in (details, out_details)):
-        raise QuotaPriceError('多模态费用不能按文本费率核算')
     inp, out = _count(usage.get('input_tokens')), _count(usage.get('output_tokens'))
+    if any(d.get(k) for k in ('audio_tokens', 'video_tokens') for d in (details, out_details)) or out_details.get('image_tokens'):
+        raise QuotaPriceError('存在未定价的音视频或图像输出用量')
+    if not vision_input and details.get('image_tokens'):
+        raise QuotaPriceError('未报价的图像输入用量')
+    if vision_input:
+        images = _count(details.get('image_tokens', 0))
+        text = _count(details.get('text_tokens', 0))
+        if (images > inp or text > inp or ('text_tokens' in details and 'image_tokens' in details and text + images != inp)):
+            raise QuotaPriceError('图文输入分项与总量不一致')
+        if 'total_tokens' in usage and _count(usage['total_tokens']) != inp + out:
+            raise QuotaPriceError('总 Token 与输入输出用量不一致')
     # cached and write tokens are disjoint subsets of total input under this contract.
     cached = _count(details.get('cached_tokens'))
     write = _count(details.get('cache_write_tokens', usage.get('cache_creation_input_tokens', 0)))

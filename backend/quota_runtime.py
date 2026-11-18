@@ -109,6 +109,8 @@ class RequestQuota:
                 self.amount = Decimal(0)  # Cancellation while SQLite commits: not sent yet.
                 self.admitted = True
                 self.headers = codex_headers(windows)
+            except quota_pricing.UnsupportedMedia as error:
+                raise HTTPException(400, {"code": "unsupported_input_modality", "message": str(error)}) from None
             except quota_pricing.QuotaPriceError as error:
                 raise HTTPException(422, {"code": "quota_price_unavailable", "message": str(error)}) from None
             except QuotaError as error:

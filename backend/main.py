@@ -514,7 +514,7 @@ async def usage_http_error(request: Request, exc: HTTPException) -> JSONResponse
     if capture is not None:
         detail = exc.detail if isinstance(exc.detail, str) else "请求参数或授权检查未通过"
         if isinstance(exc.detail, dict) and exc.detail.get("code") in {
-                "quota_price_unavailable", "quota_unavailable", "quota_exceeded", "quota_pending", "quota_storage"}:
+                "unsupported_input_modality", "quota_price_unavailable", "quota_unavailable", "quota_exceeded", "quota_pending", "quota_storage"}:
             detail = f"{exc.detail['code']}：{exc.detail['message']}"
         capture.fields["error_summary"] = clean(f"HTTP {exc.status_code}：{detail}", 4096)
         if exc.status_code == 499:

@@ -128,6 +128,33 @@ class QuotaRuntimeTests(AccessApiFixture):
         self.assertTrue(status['blocked'])
         self.assertEqual(status['pending_count'], 1)
 
+    async def test_vision_file_passthrough_and_modality_error_before_admission(self):
+        model = 'gpt-6.2-astra'
+        next(m for m in self.config.models if m.id == 'sol-a').upstream = model
+        self.access.update_provider('alpha', {'model_whitelist':[model, 'up-a-luna']}, self.access.revision)
+        self.usage.save_prices({'version':'fixture','models':{model:RATE}})
+        self.enable(priced=False)
+        file = {'type':'input_file', 'file_id':'file-synthetic', 'detail':'high'}
+        image = {'type':'input_image','image_url':'data:image/png;base64,AA=='}
+        for kind in ('input_audio', 'input_video'):
+            res = await self.request(input=[{'role':'user','content':[{'type':kind}]}])
+            self.assertEqual((res.status_code,res.json()['error']['code']),(400,'unsupported_input_modality'))
+        self.assertEqual(self.rows(), [])
+        self.assertEqual(self.calls, [])
+        async def respond(req):
+            self.assertEqual(json.loads(req.content)['input'], payload)
+            return httpx.Response(200,json={'object':'response','id':'resp_test','model':model,'status':'completed',
+                'output':[], 'usage':{**USAGE,'input_tokens_details':{'cached_tokens':0,'image_tokens':3}}})
+        self.handler(respond)
+        for payload in ([{'role':'user','content':[file]}],
+                        [{'type':'function_call_output','call_id':'call_1','output':[image]}]):
+            res = await self.request(input=payload)
+            self.assertEqual(res.status_code, 200, res.text)
+        self.assertEqual(self.rows(), [('settled', AMOUNT)] * 2)
+        with self.usage.connect() as db:
+            costs = [r[0] for r in db.execute('SELECT cost_usd FROM requests WHERE status=200')]
+            self.assertEqual(costs, [float(AMOUNT)] * 2)
+
     async def test_stream_search_without_final_counter_remains_pending(self):
         from backend.test_streaming_api import sse
         rate = {'input':1,'output':2,'cached_input':0,'cache_write':None}
