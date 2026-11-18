@@ -4,8 +4,8 @@ from __future__ import annotations
 from contextlib import closing
 from decimal import Decimal, InvalidOperation
 import json
-import re
 
+from backend.pricing import catalog_name
 from backend.sqlite_writer import open_database
 
 
@@ -68,10 +68,16 @@ def pricing_document(usage):
         return doc
 
 
+class UnsupportedBillingModel(QuotaPriceError):
+    pass
+
+
 def model_rate(document, model):
     document = document or {}
     official = document.get('models', {})
-    name = model if model in official else re.sub(r'-\d{4}-\d{2}-\d{2}$', '', model)
+    name = catalog_name(document, model)
+    if name in document.get('image_models', {}):
+        raise UnsupportedBillingModel('已收录生图报价，暂不支持自动结算')
     if name in official:
         def normalize(raw):
             result = {**validate_rate(raw), 'contract': False}

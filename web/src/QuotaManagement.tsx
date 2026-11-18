@@ -14,14 +14,19 @@ const officialLabels = { input: "输入", cached_input: "缓存读取", cache_wr
 type OfficialField = keyof typeof officialLabels;
 const officialFields = Object.keys(officialLabels) as OfficialField[];
 type OfficialRate = Partial<Record<OfficialField | "cache_write", string | number | null>>;
-type OfficialPrices = { synced_at: string | null; models: Record<string, OfficialRate>; long_context_models?: Record<string, OfficialRate> };
+type ModalityRate = Record<"input" | "cached_input" | "output", number | null>;
+export type OfficialPrices = {
+  synced_at: string | null; collected_at?: string | null; version?: string | null;
+  models: Record<string, OfficialRate>; long_context_models?: Record<string, OfficialRate>;
+  image_models?: Record<string, { text: ModalityRate; image: ModalityRate }>; image_price_note?: string | null;
+};
 function officialPrice(row: OfficialRate, field: OfficialField) {
   // Legacy cache_write has only the short duration. Never fill a missing v2 tier from it.
   const legacy = !("cache_write_30m" in row || "cache_write_12h" in row);
   const price = legacy && field === "cache_write_30m" ? row.cache_write : row[field];
   return price == null ? "—" : `$${price}`;
 }
-type Snapshot = { official_prices: OfficialPrices; enabled: boolean; missing_models: string[]; required_missing_models: string[]; plans: Plan[]; keys: KeyQuota[]; rates: Rate[] };
+type Snapshot = { official_prices: OfficialPrices; enabled: boolean; missing_models: string[]; unsupported_billing_models?: string[]; required_missing_models: string[]; plans: Plan[]; keys: KeyQuota[]; rates: Rate[] };
 type Write = (path: string, method: "POST" | "PUT" | "DELETE", body: object, success: string) => Promise<void>;
 const periods: Record<Period, string> = { "5h": "5 小时", "7d": "7 天" };
 const resource = (kind: string, id: string) => `/${kind}/${encodeURIComponent(id)}`;
@@ -72,12 +77,13 @@ function QuotaWorkspace() {
     setError(""); setNotice(""); setBusy(true);
     try { await api("/api/usage/prices/sync", {}); }
     catch (err) { setError(`更新官方价格失败：${message(err)}。仍显示上次读取的价格。`); setBusy(false); return; }
-    setNotice("官方价格已更新。"); refresh();
+    setNotice("已从 Gitea 更新价格快照。"); refresh();
   }
   const key = data?.keys.find(k => k.key_id === keyId);
   const plan = data?.plans.find(p => p.id === planId);
   const rate = data?.rates.find(r => r.model === model);
-  const hasPrices = !!data && (!!data.rates.length || !!Object.keys(data.official_prices.models).length);
+  const unsupported = data?.unsupported_billing_models ?? [];
+  const hasPrices = !!data && (data.rates.some(r => !unsupported.includes(r.model)) || Object.keys(data.official_prices.models).some(m => !unsupported.includes(m)));
   return <div className="quota-content">
     <div className="section-heading"><h2>全局额度拦截{data && <span>{data.enabled ? "已开启" : "未开启"}</span>}</h2><button disabled={busy} onClick={refresh}>刷新额度</button></div>
     {error && <p role="alert" className="error">{error}</p>}
@@ -85,9 +91,10 @@ function QuotaWorkspace() {
     {busy && <p role="status" className="muted">正在处理额度请求…</p>}
     {data && <fieldset disabled={busy || stale} className="quota-controls" aria-label="额度管理">
       <p className="muted">{data.enabled ? "额度拦截已生效，不能关闭。" : "当前不拦截请求。先配置实际使用模型的费率，再决定是否全局开启。"} 费率按文本 token 计价，生图等计费另行支持。</p>
-      {!data.enabled && !hasPrices && <p className="quota-warning">尚无可用价格。请到「模型费率」更新官方价格，或录入手动约定价。</p>}
+      {!data.enabled && !hasPrices && <p className="quota-warning">尚无可自动结算的费率。请到「模型费率」更新官方价格，或录入手动约定价。</p>}
       {!!data.missing_models.length && <p className="quota-warning">配置模型未匹配价格：{data.missing_models.join("、")}。开启后使用未定价模型的请求可能被拦截。</p>}
-      {!!data.required_missing_models.length && <p className="quota-warning">自动优选策略候选缺价：{data.required_missing_models.join("、")}。{data.enabled ? "请补齐这些候选模型的价格。" : "必须补齐这些费率才能启用。"}</p>}
+      {!!unsupported.length && <p className="quota-warning">已有图像报价，暂不支持自动结算：{unsupported.join("、")}。图像报价不作为放行依据。</p>}
+      {!!data.required_missing_models.length && <p className="quota-warning">自动优选策略中不可自动结算的候选：{data.required_missing_models.join("、")}。{data.enabled ? "请检查候选配置。" : "全部候选均可自动结算后才能启用。"}</p>}
       {!data.enabled && <button disabled={!hasPrices || !!data.required_missing_models.length} className="danger-button" onClick={() => {
         if (window.confirm(`全局开启额度拦截？这将影响所有虚拟 Key，开启后不能关闭。${data.missing_models.length ? "仍有配置模型未匹配价格。" : ""}`)) void write("/enable", "POST", { confirm: true }, "已开启全局额度拦截。");
       }}>开启全局额度拦截</button>}
@@ -109,16 +116,45 @@ function QuotaWorkspace() {
 }
 
 function OfficialPriceList({ prices, onSync }: { prices: OfficialPrices; onSync: () => void }) {
+  return <section aria-label="OpenAI 官方价格">
+    <div className="section-heading"><h3>OpenAI 官方价格</h3><button onClick={onSync}>更新价格快照</button></div>
+    <PriceSnapshotInfo prices={prices} />
+    <details><summary>查看官方价格列表</summary><PriceTables prices={prices} /></details>
+  </section>;
+}
+
+function snapshotTime(value: string | null | undefined, fallback: string) {
+  return value ? <time dateTime={value}>{new Date(value).toLocaleString("zh-CN", { hour12: false })}</time> : fallback;
+}
+
+export function PriceSnapshotInfo({ prices }: { prices: OfficialPrices | null }) {
+  return <>
+    <p>更新来源：Gitea 已发布快照（OpenAI 官方定价）</p>
+    <p>官方采集时间：{snapshotTime(prices?.collected_at, "未提供")} · 本机同步时间：{snapshotTime(prices?.synced_at, "尚未同步")}</p>
+    {prices && <p>{prices.version && <>快照版本：{prices.version} · </>}文本模型 {Object.keys(prices.models).length} 个{prices.image_models && <> · 图像模型 {Object.keys(prices.image_models).length} 个</>}</p>}
+  </>;
+}
+
+export function PriceTables({ prices }: { prices: OfficialPrices }) {
   const [long, setLong] = useState(false);
   const models = Object.entries(long ? prices.long_context_models ?? {} : prices.models);
-  return <section aria-label="OpenAI 官方价格">
-    <div className="section-heading"><h3>OpenAI 官方 Standard 文本价格</h3><button onClick={onSync}>更新 OpenAI 官方价格</button></div>
-    <p>最近同步：{prices.synced_at ? new Date(prices.synced_at).toLocaleString() : "尚未同步"} · {Object.keys(prices.models).length} 个型号</p>
-    <details><summary>查看官方价格列表</summary><label>输入长度<select aria-label="输入长度" value={long ? "long" : "short"} onChange={e => setLong(e.target.value === "long")}><option value="short">不超过 272,000 token</option><option value="long">超过 272,000 token</option></select></label>{!models.length ? <p>暂无此区间的官方价格。</p> : <div className="quota-windows"><table>
-      <caption>美元 / 百万 token</caption><thead><tr><th>模型</th>{officialFields.map(f => <th key={f}>{officialLabels[f]}</th>)}</tr></thead>
+  const images = Object.entries(prices.image_models ?? {});
+  return <>
+    <h3>Standard 文本价格</h3><label>输入长度<select aria-label="输入长度" value={long ? "long" : "short"} onChange={e => setLong(e.target.value === "long")}><option value="short">不超过 272,000 token</option><option value="long">超过 272,000 token</option></select></label>
+    {!models.length ? <p>暂无此区间的官方价格。</p> : <div className="quota-windows"><table>
+      <caption>文本价格（美元 / 百万 token）</caption><thead><tr><th>模型</th>{officialFields.map(f => <th key={f}>{officialLabels[f]}</th>)}</tr></thead>
       <tbody>{models.map(([name, row]) => <tr key={name}><th scope="row">{name}</th>{officialFields.map(f => <td key={f}>{officialPrice(row, f)}</td>)}</tr>)}</tbody>
-    </table></div>}</details>
-  </section>;
+    </table></div>}
+    {images.length > 0 && <div className="quota-windows"><table>
+      <caption>图像报价（美元 / 百万 token，仅供参考，暂不自动结算）</caption>
+      <thead><tr><th>模型</th><th>模态</th><th>输入</th><th>缓存读取</th><th>输出</th></tr></thead>
+      <tbody>{images.flatMap(([name, row]) => (["text", "image"] as const).map(modality =>
+        <tr key={`${name}:${modality}`}><th scope="row">{name}</th><td>{modality === "text" ? "文本" : "图像"}</td>
+          {(["input", "cached_input", "output"] as const).map(f => <td key={f}>{row[modality][f] == null ? "—" : `$${row[modality][f]}`}</td>)}
+        </tr>))}</tbody>
+    </table></div>}
+    {prices.image_price_note && <p className="muted image-price-note">{prices.image_price_note}</p>}
+  </>;
 }
 
 function Amount({ label, value, optional = false, positive = false, name }: { label: string; value?: string | null; optional?: boolean; positive?: boolean; name: string }) {

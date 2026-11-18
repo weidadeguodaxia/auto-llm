@@ -79,32 +79,34 @@ def build_router(main):
             raise HTTPException(404, '虚拟 Key 不存在')
         return main._quota_store()
 
-    def coverage(usage, key_rows):
+    def coverage(doc, key_rows):
         config, _ = main._config_snapshot()
-        doc = pricing.pricing_document(usage)
         targets = {m.upstream for m in config.models if m.enabled and m.upstream}
         active_policies = {k['policy_id'] for k in key_rows.values() if k['enabled'] and k['auto_enabled']}
         automatic = {mid for p in config.policies if p.id in active_policies for mid in p.allowed_models}
         required = {m.upstream for m in config.models if m.id in automatic and m.upstream}
-        missing = set()
+        missing, unsupported = set(), set()
         for model in targets | required:
             try:
                 pricing.model_rate(doc, model)
+            except pricing.UnsupportedBillingModel:
+                unsupported.add(model)
             except pricing.QuotaPriceError:
                 missing.add(model)
-        return targets, missing, required, bool(doc.get('models') or doc.get('contract_rates'))
+        return targets, missing, unsupported, required
 
     @router.get('')
     def configuration():
         with errors(), main._access_config_lock:
             usage, store = main._usage_store(), main._quota_store()
             rows = keys()
-            _, missing, required, _ = coverage(usage, rows)
-            official = usage.prices() or {}
-            return {'official_prices': {'synced_at': official.get('synced_at'), 'models': official.get('models', {}),
-                                        'long_context_models': official.get('long_context_models', {})},
+            official = pricing.pricing_document(usage)
+            _, missing, unsupported, required = coverage(official, rows)
+            return {'official_prices': {k: official.get(k, {} if k.endswith('models') else None) for k in (
+                        'synced_at', 'collected_at', 'version', 'models', 'long_context_models', 'image_models', 'image_price_note')},
                     'enabled': pricing.enabled(usage.path), 'missing_models': sorted(missing),
-                    'required_missing_models': sorted(required & missing), 'plans': store.plans(),
+                    'unsupported_billing_models': sorted(unsupported),
+                    'required_missing_models': sorted(required & (missing | unsupported)), 'plans': store.plans(),
                     'keys': [{**store.status(k), 'key_name': v['name']} for k, v in rows.items()], 'rates': pricing.rates(usage)}
 
     @router.post('/enable')
@@ -113,8 +115,11 @@ def build_router(main):
             raise HTTPException(422, '必须明确确认启用全体虚拟 Key 限额')
         with errors(), main._access_config_lock:
             usage = main._usage_store()
-            targets, missing, required, has_rates = coverage(usage, keys())
-            if not has_rates or (targets and not targets - missing) or required & missing:
+            doc = pricing.pricing_document(usage)
+            targets, missing, unsupported, required = coverage(doc, keys())
+            unavailable = missing | unsupported
+            if (not (doc.get('models') or doc.get('contract_rates')) or
+                    (targets and not targets - unavailable) or required & unavailable):
                 raise HTTPException(409, '请先配置可用模型和已启用自动优选策略全部候选模型的费率')
             usage.writer.run(lambda db: db.execute('INSERT INTO quota_settings(id,enabled) VALUES(1,1) '
                                                     'ON CONFLICT(id) DO UPDATE SET enabled=1').rowcount)

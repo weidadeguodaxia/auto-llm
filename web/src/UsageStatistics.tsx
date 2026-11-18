@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowDownToLine, ChevronDown, Loader2, RotateCcw, Search, Settings2, Trash2 } from "lucide-react";
 import { api, type StorageHealth } from "./types";
+import { PriceSnapshotInfo, PriceTables, type OfficialPrices } from "./QuotaManagement";
 
 type RecordRow = {
   id: string; created_at: string; key_id: string; key_name: string; requested_model: string | null;
@@ -17,7 +18,6 @@ type Snapshot = {
   options: { requested_model: string[]; endpoint: string[]; request_type: string[]; keys: { key_id: string; key_name: string }[] };
   updated_at: string; storage_health?: StorageHealth; retention_days?: number;
 };
-type Prices = { synced_at: string; source: string; models: Record<string, { input: number; cached_input: number | null; output: number }> };
 const periods = [["today", "今日"], ["1", "1 小时"], ["6", "6 小时"], ["24", "24 小时"], ["168", "7 天"], ["720", "30 天"], ["custom", "自定义"]];
 const statuses = [["all", "全部"], ["success", "成功"], ["errors", "全部错误"], ["4xx", "4xx"], ["5xx", "5xx"], ["500", "500"], ["401", "401"], ["429", "429"], ["499", "499"]];
 const columns = [
@@ -45,7 +45,7 @@ function Tip({ value, className = "" }: { value: string | null; className?: stri
 
 export default function UsageStatistics({ managed }: { managed: boolean }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [prices, setPrices] = useState<Prices | null>(null);
+  const [prices, setPrices] = useState<OfficialPrices | null>(null);
   const [period, setPeriod] = useState("today");
   const [start, setStart] = useState(localDate(new Date(Date.now() - 86400000)));
   const [end, setEnd] = useState(localDate(new Date()));
@@ -93,7 +93,7 @@ export default function UsageStatistics({ managed }: { managed: boolean }) {
   useEffect(() => {
     if (!managed) return;
     const id = ++priceSequence.current;
-    void api<{ prices: Prices | null }>("/api/usage/prices").then((result) => { if (id === priceSequence.current) setPrices(result.prices); })
+    void api<{ prices: OfficialPrices | null }>("/api/usage/prices").then((result) => { if (id === priceSequence.current) setPrices(result.prices); })
       .catch((err: Error) => { if (id === priceSequence.current) setError(err.message); });
     return () => { priceSequence.current++; };
   }, [managed]);
@@ -107,8 +107,8 @@ export default function UsageStatistics({ managed }: { managed: boolean }) {
   async function syncPrices() {
     setSyncing(true); setError(""); setNotice(""); priceSequence.current++;
     try {
-      const result = await api<{ prices: Prices }>("/api/usage/prices/sync", {});
-      setPrices(result.prices); setNotice(`已同步 ${Object.keys(result.prices.models).length} 个模型的官方 Standard 价格。新价格用于后续请求，历史估算保留原价格。`);
+      const result = await api<{ prices: OfficialPrices }>("/api/usage/prices/sync", {});
+      setPrices(result.prices); setNotice("已从 Gitea 更新价格快照。新价格用于后续请求，历史估算保留原价格。");
     } catch (err) { setError((err as Error).message); } finally { setSyncing(false); }
   }
   async function clear() {
@@ -176,8 +176,13 @@ export default function UsageStatistics({ managed }: { managed: boolean }) {
       </div>
       <div className="usage-pagination"><span>显示 {count ? number((page - 1) * size + 1) : "0"}–{number(Math.min(page * size, count))} / 共 {number(count)} 条</span><div><select aria-label="每页条数" value={size} onChange={(e) => { setSize(Number(e.target.value)); setPage(1); }}>{[25, 50, 100, 200, 500].map((n) => <option key={n} value={n}>{n} 条/页</option>)}</select><button disabled={page <= 1 || loading} onClick={() => setPage(page - 1)}>上一页</button><span>{page} / {pages}</span><button disabled={page >= pages || loading} onClick={() => setPage(page + 1)}>下一页</button></div></div>
     </section>
-    <section className="usage-pricing" aria-label="模型价格"><div><h2>模型价格</h2><p>来源 <a href="https://developers.openai.com/api/docs/pricing" target="_blank" rel="noreferrer">OpenAI 官方定价</a> · Standard 文本价格 · USD / 百万 Token</p><p>{prices ? `上次同步 ${date(prices.synced_at)} · ${Object.keys(prices.models).length} 个模型` : "尚未同步。未知价格或用量显示为 —，不计为零费用。"}</p></div><div className="usage-actions"><button onClick={() => void syncPrices()} disabled={syncing}>{syncing ? <Loader2 className="spin" size={14} /> : <ArrowDownToLine size={14} />}{syncing ? "正在同步…" : "同步最新价格"}</button>{prices && <button aria-expanded={priceOpen} onClick={() => setPriceOpen(!priceOpen)}>价格明细<ChevronDown size={14} /></button>}</div></section>
-    {prices && priceOpen && <div className="usage-table-wrap usage-price-table"><table className="usage-table"><thead><tr><th>模型</th><th className="num">输入</th><th className="num">缓存读取</th><th className="num">输出（含思考）</th></tr></thead><tbody>{Object.entries(prices.models).map(([name, p]) => <tr key={name}><td>{name}</td><td className="num">${p.input}</td><td className="num">{p.cached_input == null ? "—" : `$${p.cached_input}`}</td><td className="num">${p.output}</td></tr>)}</tbody></table></div>}
+    <section className="usage-pricing" aria-label="模型价格">
+      <div><h2>模型价格</h2><PriceSnapshotInfo prices={prices} /></div>
+      <div className="usage-actions"><button onClick={() => void syncPrices()} disabled={syncing}>
+        {syncing ? <Loader2 className="spin" size={14} /> : <ArrowDownToLine size={14} />}{syncing ? "正在同步…" : "更新价格快照"}
+      </button>{prices && <button aria-expanded={priceOpen} onClick={() => setPriceOpen(!priceOpen)}>价格明细<ChevronDown size={14} /></button>}</div>
+    </section>
+    {prices && priceOpen && <div className="usage-table-wrap usage-price-table"><PriceTables prices={prices} /></div>}
     <p className="usage-footnote">{snapshot && `更新于 ${date(snapshot.updated_at)}。`}{!!stats?.unknown_usage && `${number(stats.unknown_usage)} 条请求未返回完整用量，Token 汇总仅含已知值。`}{snapshot?.retention_days ? `记录保留 ${snapshot.retention_days} 天，过期明细及其汇总会自动清理。` : "记录持久保存，自动清理未启用。"}不包含提示词、图片或完整密钥。费用为估算，未包含分类器、特殊计费或工具费用；思考 Token 已包含在输出中。Token/s 按输出 Token ÷ 全部耗时计算。</p>
     {confirmClear != null && <div className="modal-backdrop"><section className="panel usage-confirm" role="dialog" aria-modal="true" aria-labelledby="clear-usage-title"><h2 id="clear-usage-title">清空请求记录？</h2><p>将永久删除 {date(new Date(confirmClear * 1000).toISOString())} 及以前的全部请求记录和统计。此操作无法撤销，价格与密钥配置不受影响。</p><div className="usage-actions"><button autoFocus disabled={clearing} onClick={() => setConfirmClear(null)}>取消</button><button className="usage-danger" disabled={clearing} onClick={() => void clear()}>{clearing ? "正在清空…" : "确认清空"}</button></div></section></div>}
   </div>;

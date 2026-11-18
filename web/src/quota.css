@@ -19,3 +19,6 @@
 .quota-windows td, .quota-windows th { text-align: left; padding: 8px 8px 8px 0; border-bottom: 1px solid var(--line); }
 .quota-audit { padding-left: 20px; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
 .quota-audit li { padding: 6px 0; }
+.usage-pricing p { overflow-wrap: anywhere; }
+.usage-price-table { padding: 12px; }
+.image-price-note { white-space: pre-wrap; overflow-wrap: anywhere; }

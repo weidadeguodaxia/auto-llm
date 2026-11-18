@@ -35,6 +35,17 @@ def count(value):
 COLUMNS = USAGE_COLUMNS.copy()
 
 
+class PriceReplayError(ValueError):
+    """The stored signed catalogue is newer or conflicts with this revision."""
+
+
+def _collected_at(document):
+    stamp = datetime.fromisoformat(document["collected_at"])
+    if stamp.tzinfo is None or not document.get("version"):
+        raise ValueError("无效的目录时间或版本")
+    return stamp
+
+
 class UsageStore:
     def __init__(self, path: Path | str, *, retention_days=0):
         if type(retention_days) is not int or retention_days < 0:
@@ -63,9 +74,31 @@ class UsageStore:
 
     def save_prices(self, document):
         import json
-        value = json.dumps(document, ensure_ascii=False, allow_nan=False)
-        return self.writer.run(lambda db: db.execute(
-            "INSERT INTO prices VALUES (1,?) ON CONFLICT(singleton) DO UPDATE SET document=excluded.document", (value,)).rowcount)
+        collected = _collected_at(document) if "collected_at" in document else None
+
+        def replace(db):
+            # SQLiteWriter holds BEGIN IMMEDIATE across both the check and the write,
+            # including when another process is syncing against the same database.
+            row = db.execute("SELECT document FROM prices WHERE singleton=1").fetchone()
+            previous = json.loads(row[0]) if row else {}
+            snapshot = dict(document)
+            if "collected_at" in previous:
+                prior_time = _collected_at(previous)
+                if (collected is None or collected < prior_time
+                        or (collected == prior_time and previous["version"] != document["version"])):
+                    return None  # Normal policy rejection, not a SQLiteWriter health failure.
+                if collected == prior_time:
+                    snapshot = previous  # Same revision: never replace the price payload.
+            if collected is not None:
+                snapshot["synced_at"] = datetime.now(timezone.utc).isoformat()
+            value = json.dumps(snapshot, ensure_ascii=False, allow_nan=False)
+            db.execute("INSERT INTO prices VALUES (1,?) ON CONFLICT(singleton) DO UPDATE SET document=excluded.document", (value,))
+            return snapshot
+
+        snapshot = self.writer.run(replace)
+        if snapshot is None:
+            raise PriceReplayError
+        return snapshot
 
     def _clear_batch(self, before, limit):
         def remove(db):

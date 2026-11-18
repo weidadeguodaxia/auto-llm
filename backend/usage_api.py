@@ -11,7 +11,8 @@ import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 
-from backend.pricing import fetch_prices
+from backend.price_feed import fetch_prices
+from backend.usage import PriceReplayError
 
 
 class ClearUsage(BaseModel):
@@ -47,7 +48,7 @@ def build_usage_router(main):
     def prices():
         try:
             return {"prices": main._usage_store().prices()}
-        except (OSError, sqlite3.Error):
+        except (OSError, sqlite3.Error, ValueError):
             raise HTTPException(503, "价格存储暂不可用") from None
 
     @router.post("/prices/sync")
@@ -57,15 +58,17 @@ def build_usage_router(main):
         async with sync_lock:
             try:
                 async with asyncio.timeout(25):
-                    document = await fetch_prices(require_full_page=True)
+                    document = await fetch_prices()
             except Exception:
                 # A network/schema failure never reaches the snapshot transaction.
                 raise HTTPException(502, "同步官方价格失败，已保留上次价格；请稍后重试") from None
             try:
-                await anyio.to_thread.run_sync(lambda: main._usage_store().save_prices(document))
-            except (OSError, sqlite3.Error):
+                snapshot = await anyio.to_thread.run_sync(lambda: main._usage_store().save_prices(document))
+            except PriceReplayError:
+                raise HTTPException(409, "价格目录过旧或版本冲突，已保留上次价格") from None
+            except (OSError, sqlite3.Error, ValueError, TypeError):
                 raise HTTPException(503, "价格存储暂不可用") from None
-            return {"prices": document}
+            return {"prices": snapshot}
 
     @router.delete("")
     def clear_usage(payload: ClearUsage):

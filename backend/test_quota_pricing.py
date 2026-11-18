@@ -11,6 +11,17 @@ DOC = {'models': {'text-a': {**RATE, 'cache_write_30m': '3', 'cache_write_12h': 
 
 
 class QuotaPriceTests(TestCase):
+    def test_image_price_is_not_a_text_contract(self):
+        from backend.pricing import estimate
+        image = 'gpt-image-2.6-sunburst'
+        doc = {**DOC, 'version': 'test', 'image_models': {image: {}}, 'contract_rates': {image: RATE}}
+        for model in (image, image + '-2026-11-18'):
+            with self.assertRaisesRegex(QuotaPriceError, '生图'): quote(doc, model, {})
+            row = {'upstream_model': model}
+            estimate(row, doc)
+            self.assertIn('图像', row['cost_note'])
+            self.assertNotIn('cost_usd', row)
+
     def test_disjoint_components_and_pinned_quote(self):
         rate = quote(DOC, 'text-a', {'tools': [{'type': 'function'}]})
         response = {'usage': {'input_tokens': 1000, 'output_tokens': 100, 'input_tokens_details': {
@@ -46,6 +57,21 @@ class QuotaPriceTests(TestCase):
 
 
 class QuotaAdminTests(AccessApiFixture):
+    async def test_image_candidate_is_known_but_cannot_enable_billing(self):
+        await self.make_key(auto=True, policy='policy-alpha')
+        await self.login()
+        usage = main._usage_store()
+        async def activate():
+            return await self.client.post('/api/quota/enable', json={'confirm': True}, headers=self.write_headers)
+        usage.save_prices({'models': {'up-a-sol': RATE}, 'image_models': {'up-a-luna': {}}})
+        state = (await self.client.get('/api/quota')).json()
+        self.assertNotIn('up-a-luna', state['missing_models'])
+        self.assertEqual(state['unsupported_billing_models'], ['up-a-luna'])
+        self.assertEqual(state['required_missing_models'], ['up-a-luna'])
+        self.assertEqual((await activate()).status_code, 409)
+        usage.save_prices({'models': {'up-a-sol': RATE, 'up-a-luna': RATE}, 'image_models': {'up-b-sol': {}}})
+        self.assertEqual((await activate()).status_code, 200)
+
     async def test_security_pricing_activation_and_plan_lifecycle(self):
         base='/api/quota'
         self.assertEqual((await self.client.get(base)).status_code,401)

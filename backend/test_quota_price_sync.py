@@ -1,5 +1,6 @@
 """Offline tests for the manual price feed. No service, business API, or production DB."""
 import asyncio
+from contextlib import closing
 import hashlib
 import html
 import json
@@ -12,8 +13,10 @@ from unittest.mock import patch
 
 from fastapi import FastAPI
 import httpx
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from backend import pricing, usage_api
+from backend import price_feed, pricing, usage_api
+from backend.test_price_feed import catalog, envelope, public_b64
 from backend.usage import UsageStore
 
 
@@ -161,16 +164,24 @@ class SyncTests(unittest.IsolatedAsyncioTestCase):
             app.include_router(usage_api.build_usage_router(SimpleNamespace(require_managed_admin=lambda: None,
                                                                             _usage_store=lambda: store)))
             entered, release = asyncio.Event(), asyncio.Event()
-            async def source(req):
+            key = Ed25519PrivateKey.generate()
+            pub = Path(folder) / 'price-catalog.pub'
+            pub.write_text(public_b64(key))
+            self.enterContext(patch.object(price_feed, 'PUBLIC_KEY_PATH', pub))
+            doc = catalog()
+            body = envelope(doc, key)
+            async def source(request):
+                self.assertFalse({'authorization', 'cookie', 'x-api-key'} & request.headers.keys())
+                return httpx.Response(200, content=body)
+            async def fetch():
                 entered.set()
                 await release.wait()
-                return httpx.Response(200, text=page(), headers={'content-type': 'text/html'})
-            async def fetch(**kwargs):
-                return await pricing.fetch_prices(transport=httpx.MockTransport(source), **kwargs)
+                return await price_feed.fetch_prices(transport=httpx.MockTransport(source))
             url = '/api/usage/prices'
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
                 with patch.object(usage_api, 'fetch_prices', fetch):
-                    task = asyncio.create_task(client.post(url+'/sync'))
+                    task = asyncio.create_task(client.post(url+'/sync', headers={'Authorization': 'Bearer PRIVATE',
+                                                                                 'Cookie': 'admin=PRIVATE'}))
                     try:
                         await asyncio.wait_for(entered.wait(), 2)
                         self.assertEqual((await client.post(url+'/sync')).status_code, 409)
@@ -180,11 +191,20 @@ class SyncTests(unittest.IsolatedAsyncioTestCase):
                         synced = await task
                 self.assertEqual(synced.status_code, 200)
                 self.assertEqual((await client.get(url)).json(), synced.json())
-                with patch.object(usage_api, 'fetch_prices', side_effect=ValueError('PRIVATE')):
+                snapshot = synced.json()['prices']
+                self.assertEqual(snapshot, {**doc, 'synced_at': snapshot['synced_at']})
+                with patch.object(usage_api, 'fetch_prices', fetch):
+                    for conflict in (catalog(rate=2), catalog(at='2026-11-17T23:59:59Z')):
+                        body = envelope(conflict, key)
+                        self.assertEqual((await client.post(url+'/sync')).status_code, 409)
+                    body = envelope(catalog(rate=3), Ed25519PrivateKey.generate())
                     failed = await client.post(url+'/sync')
                     self.assertEqual(failed.status_code, 502)
                     self.assertNotIn('PRIVATE', failed.text)
-                with patch.object(usage_api, 'fetch_prices', fetch), patch.object(store, 'save_prices', side_effect=sqlite3.Error('PRIVATE')):
+                body = envelope(catalog(at='2026-11-19T00:00:00Z', rate=4), key)
+                with closing(sqlite3.connect(store.path)) as other, patch.object(store.writer, 'retry_seconds', 0), \
+                        patch.object(usage_api, 'fetch_prices', fetch):
+                    other.execute('BEGIN IMMEDIATE')
                     failed = await client.post(url+'/sync')
                     self.assertEqual(failed.status_code, 503)
                     self.assertNotIn('PRIVATE', failed.text)

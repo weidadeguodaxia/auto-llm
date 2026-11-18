@@ -302,17 +302,24 @@ async def fetch_prices(*, transport=None, require_full_page=False):
     return _document(parser)
 
 
+def catalog_name(document, model):
+    # Prefer an exact match in either modality; only date snapshots can inherit a base rate.
+    if model in document.get('models', {}) or model in document.get('image_models', {}):
+        return model
+    return re.sub(r'-\d{4}-\d{2}-\d{2}$', '', model)
+
+
 def estimate(row, document, supported=True):
     row["cost_note"] = "尚未同步官方价格"
     if not document:
         return
     row["price_version"] = document["version"]
     model = row["upstream_model"] or ""
-    prices = document["models"]
-    price = prices.get(model)
-    if price is None:
-        # Only documented date snapshots inherit an exact base model's price.
-        price = prices.get(re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model))
+    name = catalog_name(document, model)
+    if name in document.get('image_models', {}):
+        row['cost_note'] = '已收录生图报价，图像用量暂不自动估价'
+        return
+    price = document['models'].get(name)
     if price is None:
         row["cost_note"] = "官方价格未匹配此上游模型"
         return

@@ -126,18 +126,19 @@ test('官方价仅手动同步，失败保留原价；约定价、候选缺价�
   data.required_missing_models = [model]; data.missing_models = [model, 'unused'];
   data.official_prices = { synced_at: '2026-11-17T00:00:00Z', models: { previous: { input: '0.12', cached_input: null, output: '1.25', cache_write: '0.24' } } };
   await open(); await btn('模型费率').click(); await text('查看官方价格列表').click(); await text('$0.12').waitFor(); assert.equal(writes.length, 0);
+  await page.getByText(/官方采集时间：未提供 · 本机同步时间：/).waitFor();
   const priceCells = name => page.getByRole('row', { name: new RegExp('^' + name + ' ') }).getByRole('cell').allTextContents();
   assert.deepEqual(await priceCells('previous'), ['$0.12', '—', '$0.24', '—', '$1.25']);
   let release; const gate = new Promise(r => { release = r; });
   handlers.set('POST /api/usage/prices/sync', async route => { await gate; return route.fulfill({ status: 502, json: { detail: '模拟同步失败' } }); });
-  await btn('更新 OpenAI 官方价格').click(); assert.ok(await btn('更新 OpenAI 官方价格').isDisabled()); release();
+  await btn('更新价格快照').click(); assert.ok(await btn('更新价格快照').isDisabled()); release();
   await page.getByRole('alert').filter({ hasText: '模拟同步失败' }).waitFor(); await text('$0.12').waitFor();
-  await write('更新 OpenAI 官方价格', 'POST', '/api/usage/prices/sync', {}, () => { Object.assign(data.official_prices.models, {
+  await write('更新价格快照', 'POST', '/api/usage/prices/sync', {}, () => { Object.assign(data.official_prices.models, {
     fresh: { input: '12.3', output: '68', cache_write: '999', cache_write_30m: '1.50', cache_write_12h: '3.00' },
     partial: { input: '1', output: '2', cache_write: '999', cache_write_30m: null, cache_write_12h: '0' },
   }); });
   await field('输入长度').selectOption('long'); await text('暂无此区间的官方价格。').waitFor();
-  await field('输入长度').selectOption('short'); await text('$12.3').waitFor(); await page.getByText(/最近同步：.*3 个型号/).waitFor();
+  await field('输入长度').selectOption('short'); await text('$12.3').waitFor(); await text('文本模型 3 个').waitFor();
   assert.deepEqual(await priceCells('fresh'), ['$12.3', '—', '$1.50', '$3.00', '$68']);
   assert.deepEqual(await priceCells('partial'), ['$1', '—', '—', '$0', '$2']);
   assert.ok(await btn('开启全局额度拦截').isDisabled());
@@ -162,4 +163,49 @@ test('写入响应失败时不假定未生效，不重放；只读刷新后显�
   await btn('保存分配').click(); await page.getByRole('alert').filter({ hasText: '请刷新额度' }).waitFor();
   assert.equal(await btn('保存分配').isDisabled(), true); await btn('刷新额度').click();
   await text('生效套餐：默认（指定套餐）').waitFor(); assert.equal(writes.length, 1);
+});
+
+const imageSnapshot = {
+  version: 'ab'.repeat(32), collected_at: '2026-01-01T00:00:00Z', synced_at: '2026-01-03T12:00:00Z', models: {},
+  image_models: { illustrator: { text: { input: 3, cached_input: 0, output: null }, image: { input: 6, cached_input: null, output: 12 } } },
+  image_price_note: '<b>分模态计价</b>，未报价项不等于零。',
+};
+async function checkImageSnapshot(page) {
+  await page.getByText('更新来源：Gitea 已发布快照（OpenAI 官方定价）').waitFor();
+  const times = page.locator('p').filter({ hasText: '官方采集时间：' });
+  assert.deepEqual(await times.locator('time').evaluateAll(nodes => nodes.map(n => n.dateTime)), [imageSnapshot.collected_at, imageSnapshot.synced_at]);
+  const table = page.getByRole('table', { name: /图像报价.*美元 \/ 百万 token.*暂不自动结算/ });
+  assert.deepEqual(await table.getByRole('row', { name: /^illustrator 文本/ }).getByRole('cell').allTextContents(), ['文本', '$3', '$0', '—']);
+  assert.deepEqual(await table.getByRole('row', { name: /^illustrator 图像/ }).getByRole('cell').allTextContents(), ['图像', '$6', '—', '$12']);
+  await page.getByText(imageSnapshot.image_price_note, { exact: true }).waitFor();
+}
+
+test('有图像报价不等于缺价，也不能代替可自动结算的候选费率', async t => {
+  const { page, data, btn, text, open, writes } = await setup(t, { width: 375 });
+  Object.assign(data, { official_prices: structuredClone(imageSnapshot), missing_models: ['unpriced'], unsupported_billing_models: ['illustrator'], required_missing_models: [] });
+  await open(); await btn('模型费率').click(); await text('查看官方价格列表').click();
+  await checkImageSnapshot(page);
+  const missing = page.getByText(/^配置模型未匹配价格：/);
+  assert.match(await missing.innerText(), /unpriced/); assert.doesNotMatch(await missing.innerText(), /illustrator/);
+  await page.getByText(/^已有图像报价，暂不支持自动结算：illustrator/).waitFor();
+  assert.ok(await btn('开启全局额度拦截').isDisabled()); // image-only snapshot
+  data.official_prices.models.writer = { input: 1, output: 2 };
+  data.required_missing_models = ['illustrator']; await btn('刷新额度').click();
+  await page.getByText(/^自动优选策略中不可自动结算的候选：illustrator/).waitFor();
+  assert.ok(await btn('开启全局额度拦截').isDisabled()); // text prices exist, required image candidate still blocks
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.deepEqual(writes, []);
+});
+
+test('使用统计从本机读取快照，显式同步后采用响应中的新版本', async t => {
+  const { page, handlers, text, btn, writes } = await setup(t);
+  handlers.set('GET /api/usage', route => route.fulfill({ json: { records: [], stats: { total: 0 }, updated_at: imageSnapshot.synced_at } }));
+  handlers.set('GET /api/usage/prices', route => route.fulfill({ json: { prices: imageSnapshot } }));
+  await page.evaluate(() => { location.hash = 'usage'; });
+  await btn('价格明细').click(); await checkImageSnapshot(page);
+  await text(`快照版本：${imageSnapshot.version} · 文本模型 0 个 · 图像模型 1 个`).waitFor(); assert.deepEqual(writes, []);
+  handlers.set('POST /api/usage/prices/sync', route => route.fulfill({ json: { prices: { ...imageSnapshot, version: 'fixture-02', image_models: {}, image_price_note: '本版未收录图像报价。' } } }));
+  await btn('更新价格快照').click(); await text('快照版本：fixture-02 · 文本模型 0 个 · 图像模型 0 个').waitFor();
+  await text('本版未收录图像报价。').waitFor(); assert.equal(await page.getByRole('table', { name: /图像报价/ }).count(), 0);
+  assert.deepEqual(writes, [{ path: '/api/usage/prices/sync', method: 'POST', body: {}, csrf: 'offline-csrf' }]);
 });

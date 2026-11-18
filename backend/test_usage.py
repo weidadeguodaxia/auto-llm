@@ -14,8 +14,9 @@ from unittest.mock import AsyncMock, patch
 import httpx
 
 from backend.pricing import estimate, fetch_prices, parse_prices, PRICING_URL
-from backend.usage import UsageCapture, UsageStore
+from backend.usage import PriceReplayError, UsageCapture, UsageStore
 from backend.test_access_api import AccessApiFixture, main
+from backend.test_price_feed import catalog
 from backend.test_streaming_api import AsgiExchange, SyntheticStream, response_event, sse
 from backend.proxy import BusinessProxy, ProxySettings
 
@@ -31,6 +32,31 @@ def price_page(rows=None):
 
 
 class PriceTests(unittest.IsolatedAsyncioTestCase):
+    def test_catalog_replay_guard_survives_reopen(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "usage.sqlite3"
+            first = UsageStore(path)
+            doc = catalog(at="2026-11-18T03:20:30+00:00")
+            try:
+                first.save_prices(doc)
+            finally:
+                first.close()
+            second = UsageStore(path)
+            try:
+                # Same instant, different ISO spelling. Duplicate must keep stored data.
+                before = second.prices()
+                duplicate = second.save_prices(catalog(at="2026-11-18T03:20:30Z"))
+                self.assertEqual(duplicate, {**before, "synced_at": duplicate["synced_at"]})
+                for refused in ({"models": {}}, catalog(at=doc["collected_at"], rate=2),
+                                catalog(at="2026-11-18T03:20:29.999999Z")):
+                    with self.assertRaises(PriceReplayError):
+                        second.save_prices(refused)
+                    self.assertEqual(second.prices(), duplicate)
+                newer = catalog(at="2026-11-18T03:20:31Z", rate=2)
+                self.assertEqual(second.save_prices(newer)["version"], newer["version"])
+            finally:
+                second.close()
+
     def test_parse_standard_only_including_five_columns(self):
         page = price_page([["up-a-sol", 10, 1, 12.5, 50], [{"label": "up-a-luna", "deprecated": True}, 1, "-", 2], ["up-b-sol (<272K context length)", 2, None, 4]])
         result = parse_prices(page)
@@ -113,7 +139,9 @@ class UsageApiTests(AccessApiFixture):
             return httpx.Response(200, json=body)
         proxy = BusinessProxy(ProxySettings(), transport=httpx.MockTransport(upstream))
         with patch.object(main, "PROXY", proxy):
-            await self.call(created["api_key"])
+            with patch("backend.usage_api.fetch_prices", new_callable=AsyncMock) as feed:
+                await self.call(created["api_key"])
+                feed.assert_not_awaited()
         row = (await self.records())["records"][0]
         self.assertEqual(row["cost_usd"], 0.0078)
         doc = parse_prices(price_page())
@@ -143,6 +171,7 @@ class UsageApiTests(AccessApiFixture):
         self.assertEqual((await self.records("?search=%27%20OR%201=1"))["stats"]["total"], 0)
 
     async def test_unauthorized_admin_virtual_keys_and_csrf(self):
+        feed = self.enterContext(patch("backend.usage_api.fetch_prices", new_callable=AsyncMock))
         created = await self.make_key()
         await self.client.post("/api/auth/logout", json={}, headers=self.write_headers)
         for path in ("/api/usage", "/api/usage/prices"):
@@ -157,6 +186,7 @@ class UsageApiTests(AccessApiFixture):
         self.assertEqual(result.status_code, 401)
         self.assertEqual((await self.records())["stats"]["total"], 0)
         self.assertEqual(self.calls, [])
+        feed.assert_not_awaited()
 
     async def test_validation_and_upstream_errors_without_sensitive_details(self):
         created = await self.make_key()
@@ -182,16 +212,18 @@ class UsageApiTests(AccessApiFixture):
             self.assertEqual(r.status_code, 502)
             self.assertNotIn("sensitive", r.text)
         self.assertEqual(self.usage.prices(), before)
-        document = parse_prices(price_page())
+        document = catalog()
         with patch("backend.usage_api.fetch_prices", new=AsyncMock(return_value=document)):
             r = await self.client.post("/api/usage/prices/sync", json={}, headers=self.write_headers)
             self.assertEqual(r.status_code, 200)
-        self.assertEqual(self.usage.prices(), document)
+        snapshot = r.json()["prices"]
+        self.assertEqual(snapshot, {**document, "synced_at": snapshot["synced_at"]})
+        self.assertEqual(self.usage.prices(), snapshot)
         r = await self.client.request("DELETE", "/api/usage", json={"confirm": "清空请求记录", "before": cutoff}, headers=self.write_headers)
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["removed"], 1)
         self.assertEqual((await self.records())["stats"]["total"], 1)
-        self.assertEqual(self.usage.prices(), document)
+        self.assertEqual(self.usage.prices(), snapshot)
 
     async def test_broken_statistics_does_not_break_business(self):
         created = await self.make_key()
