@@ -4,6 +4,7 @@ import { api, ApiError, modelLabel, type AccessSnapshot, type Config, type Model
 import AccessDialog from "./AccessDialog";
 import { KeyPlan, QuotaPercent, type QuotaSummary } from "./KeyQuotaSummary";
 import ModelCapabilities from "./ModelCapabilities";
+import { KeyEditor, type Write } from "./QuotaManagement";
 
 const EMPTY: AccessSnapshot = { revision: 0, providers: [], virtual_keys: [] };
 type ProviderDraft = { name: string; type: "openai"; base_url: string; api_key: string; model_whitelist: string[]; enabled: boolean; clear_api_key: boolean };
@@ -85,11 +86,28 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
     let current = true;
     setQuotaLoading(true); setQuotaError("");
     void api<QuotaSummary>("/api/quota").then(next => {
-      if (current) { setQuota(next); setQuotaReadAt(new Date()); }
+      if (current) { setQuota(next); setQuotaReadAt(new Date()); setQuotaStale(false); }
     }).catch(() => { if (current) { setQuota(null); setQuotaError("额度读取失败"); } })
       .finally(() => { if (current) setQuotaLoading(false); });
     return () => { current = false; };
   }, [view, quotaRevision]);
+  const [quotaKey, setQuotaKey] = useState<VirtualKey | null>(null);
+  const [quotaBusy, setQuotaBusy] = useState(false);
+  const [quotaActionError, setQuotaActionError] = useState("");
+  const [quotaNotice, setQuotaNotice] = useState("");
+  const [quotaStale, setQuotaStale] = useState(false);
+  const quotaWrite: Write = async (path, method, body, success) => {
+    setQuotaBusy(true); setQuotaActionError(""); setQuotaNotice("");
+    try {
+      await api(`/api/quota${path}`, body, method);
+      const next = await api<QuotaSummary>("/api/quota");
+      setQuota(next); setQuotaReadAt(new Date()); setQuotaNotice(success); setQuotaStale(false);
+    } catch (err) {
+      const uncertain = !(err instanceof ApiError) || err.status === 409 || err.status >= 500;
+      setQuotaStale(uncertain);
+      setQuotaActionError(`${(err as Error).message}。${uncertain ? "请重新读取额度并核实结果后再操作。" : "请检查输入后重试。"}`);
+    } finally { setQuotaBusy(false); }
+  };
   const [guide, setGuide] = useState<VirtualKey | null>(null);
   const [guideOs, setGuideOs] = useState<"macOS" | "Windows" | "Linux">("Linux");
   useEffect(() => {
@@ -227,6 +245,13 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
       {error && <p role="alert" className="error">{error}</p>}
       {secretPanel}
     </AccessDialog>}
+    {quotaKey && <AccessDialog title={`套餐 · ${quotaKey.name}`} busy={quotaBusy || quotaLoading} close={() => { setQuotaKey(null); setQuotaActionError(""); setQuotaNotice(""); setQuotaStale(false); }}>
+      {quotaActionError && <p role="alert" className="error">{quotaActionError}</p>}
+      {quotaNotice && <p role="status" className="saved">{quotaNotice}</p>}
+      {quotaStale && <button disabled={quotaLoading} onClick={() => { setQuotaActionError(""); setQuotaRevision(n => n + 1); }}>重新读取额度</button>}
+      {quotaError && <p role="alert" className="error">{quotaError}</p>}
+      {(() => { const item = quota?.keys.find(k => k.key_id === quotaKey.id); return item && quota ? <fieldset className="quota-controls" disabled={quotaBusy || quotaLoading || quotaStale}><KeyEditor key={`${item.key_id}:${quotaReadAt?.getTime()}`} item={item} plans={quota.plans} write={quotaWrite} /></fieldset> : <p>暂无该凭证的额度数据，请刷新重试。</p>; })()}
+    </AccessDialog>}
     {guide && <KeyGuide item={guide} data={data} config={config} os={guideOs} setOs={setGuideOs} close={() => setGuide(null)} />}
     {loading ? <section className="panel load-state" role="status"><Loader2 className="spin" size={18} />正在读取{providersView ? "服务商" : "虚拟 Key"}…</section> : snapshot && <div className="access-workspace">
       <section className="panel settings-panel access-list" aria-label={providersView ? "服务商列表" : "虚拟 Key 列表"}>
@@ -246,7 +271,7 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
             <td className="quota-column"><QuotaPercent window={itemQuota?.windows["5h"]} period="5h" loading={quotaLoading} /></td>
             <td className="quota-column"><QuotaPercent window={itemQuota?.windows["7d"]} period="7d" loading={quotaLoading} /></td>
             <td><span className={item.enabled ? "status" : "status off"}>{item.enabled ? "已启用" : "已停用"}</span></td>
-            <td><div className="key-table-actions"><button disabled={busy} onClick={() => openGuide(item)}><Terminal size={15} />使用密钥</button><button disabled={busy} onClick={() => void toggleKey(item)}><Power size={15} />{item.enabled ? "停用" : "启用"}</button><button disabled={busy} onClick={() => startKey(item)}><Pencil size={15} />编辑</button><button disabled={busy} onClick={() => void removeKey(item)}><Trash2 size={15} />删除</button></div></td>
+            <td><div className="key-table-actions"><button disabled={busy || quotaLoading || !itemQuota} onClick={() => { setQuotaKey(item); setQuotaActionError(""); setQuotaNotice(""); setQuotaStale(false); }}>套餐</button><button disabled={busy} onClick={() => openGuide(item)}><Terminal size={15} />使用密钥</button><button disabled={busy} onClick={() => void toggleKey(item)}><Power size={15} />{item.enabled ? "停用" : "启用"}</button><button disabled={busy} onClick={() => startKey(item)}><Pencil size={15} />编辑</button><button disabled={busy} onClick={() => void removeKey(item)}><Trash2 size={15} />删除</button></div></td>
           </tr>; })}
         </tbody></table></div>}
       </section>

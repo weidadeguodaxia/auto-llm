@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "./types";
 import "./quota.css";
+import AccessDialog from "./AccessDialog";
 
 type Period = "5h" | "7d";
 export type Plan = { id: string; name: string; limit_5h_usd: string | null; limit_7d_usd: string | null };
@@ -29,7 +30,7 @@ function officialPrice(row: OfficialRate, field: OfficialField) {
   return price == null ? "—" : `$${price}`;
 }
 type Snapshot = { official_prices: OfficialPrices; enabled: boolean; has_usable_rate: boolean; missing_models: string[]; unsupported_billing_models?: string[]; required_missing_models: string[]; plans: Plan[]; keys: KeyQuota[]; rates: Rate[] };
-type Write = (path: string, method: "POST" | "PUT" | "DELETE", body: object, success: string) => Promise<void>;
+export type Write = (path: string, method: "POST" | "PUT" | "DELETE", body: object, success: string) => Promise<void>;
 const periods: Record<Period, string> = { "5h": "5 小时", "7d": "7 天" };
 const resource = (kind: string, id: string) => `/${kind}/${encodeURIComponent(id)}`;
 const message = (err: unknown) => err instanceof Error ? err.message : "请求失败";
@@ -38,7 +39,7 @@ const localTime = (seconds: number) => new Date(seconds * 1000).toLocaleString()
 
 export default function QuotaManagement() {
   return <div className="quota-page">
-    <div className="page-title"><div><h1>套餐额度</h1><p>管理套餐、Key 额度和模型费率。</p></div></div>
+    <div className="page-title"><div><h1>套餐额度</h1><p>管理套餐和模型费率；在虚拟 API Key 页面调整凭证套餐。</p></div></div>
     <section className="panel settings-panel quota-panel"><QuotaWorkspace /></section>
   </div>;
 }
@@ -51,9 +52,8 @@ function QuotaWorkspace() {
   const [error, setError] = useState("");
   const [stale, setStale] = useState(false);
   const [notice, setNotice] = useState("");
-  const [tab, setTab] = useState("Key 额度");
-  const [keyId, setKeyId] = useState("");
-  const [planId, setPlanId] = useState("default");
+  const [tab, setTab] = useState("套餐管理");
+  const [editingPlan, setEditingPlan] = useState<string | null>(null);
   const [model, setModel] = useState("");
   function refresh() { setBusy(true); setError(""); setRevision(n => n + 1); }
   useEffect(() => {
@@ -72,7 +72,7 @@ function QuotaWorkspace() {
       setStale(needsRefresh); setError(`${message(err)}。${needsRefresh ? "请刷新额度并核实结果后再操作。" : "请检查输入后重试。"}`);
       setBusy(false); return;
     }
-    setNotice(success); refresh();
+    setEditingPlan(null); setNotice(success); refresh();
   };
   async function syncOfficialPrices() {
     setError(""); setNotice(""); setBusy(true);
@@ -80,8 +80,7 @@ function QuotaWorkspace() {
     catch (err) { setError(`更新官方价格失败：${message(err)}。仍显示上次读取的价格。`); setBusy(false); return; }
     setNotice("已从 Gitea 更新价格快照。"); refresh();
   }
-  const key = data?.keys.find(k => k.key_id === keyId);
-  const plan = data?.plans.find(p => p.id === planId);
+  const plan = data?.plans.find(p => p.id === editingPlan);
   const rate = data?.rates.find(r => r.model === model);
   const unsupported = data?.unsupported_billing_models ?? [];
   return <div className="quota-content">
@@ -98,13 +97,12 @@ function QuotaWorkspace() {
       {!data.enabled && <button disabled={!data.has_usable_rate || !!data.required_missing_models.length} className="danger-button" onClick={() => {
         if (window.confirm(`全局开启额度拦截？这将影响所有虚拟 Key，开启后不能关闭。${data.missing_models.length ? "仍有配置模型未匹配价格。" : ""}`)) void write("/enable", "POST", { confirm: true }, "已开启全局额度拦截。");
       }}>开启全局额度拦截</button>}
-      <div className="quota-nav" role="group" aria-label="额度管理项目">{["Key 额度", "套餐管理", "模型费率"].map(t => <button aria-pressed={tab === t} key={t} onClick={() => setTab(t)}>{t}</button>)}</div>
-      {tab === "Key 额度" ? <>
-        <label>虚拟 Key<select aria-label="虚拟 Key" value={key?.key_id ?? ""} onChange={e => setKeyId(e.target.value)}><option value="">选择要管理的 Key</option>{data.keys.map(k => <option key={k.key_id} value={k.key_id}>{k.key_name} · {k.key_id}</option>)}</select></label>
-        {key && <KeyEditor key={`${key.key_id}:${loadedRevision}`} item={key} plans={data.plans} write={write} />}
-      </> : tab === "套餐管理" ? <>
-        <label>管理套餐<select aria-label="管理套餐" value={plan?.id ?? ""} onChange={e => setPlanId(e.target.value)}><option value="">新增套餐</option>{data.plans.map(p => <option key={p.id} value={p.id}>{p.name}{p.id === "default" ? "（默认）" : ""}</option>)}</select></label>
-        <PlanEditor key={`${plan?.id}:${loadedRevision}`} plan={plan} write={write} />
+      <div className="quota-nav" role="group" aria-label="额度管理项目">{["套餐管理", "模型费率"].map(t => <button aria-pressed={tab === t} key={t} onClick={() => setTab(t)}>{t}</button>)}</div>
+      {tab === "套餐管理" ? <>
+        <div className="section-heading"><h3>套餐列表</h3><button type="button" onClick={() => setEditingPlan("new")}>添加套餐</button></div>
+        <div className="quota-windows"><table><thead><tr><th>套餐名称</th><th>5 小时上限（USD）</th><th>7 天上限（USD）</th><th>操作</th></tr></thead><tbody>
+          {data.plans.map(p => <tr key={p.id}><td>{p.name}{p.id === "default" ? "（默认）" : ""}</td><td>{usd(p.limit_5h_usd)}</td><td>{usd(p.limit_7d_usd)}</td><td><button type="button" onClick={() => setEditingPlan(p.id)}>编辑</button></td></tr>)}
+        </tbody></table></div>
       </> : <>
         <OfficialPriceList prices={data.official_prices} onSync={() => void syncOfficialPrices()} />
         <h3>手动约定价（可选）</h3><p className="muted">仅用于未匹配官方价格的文本模型，不能代替生图分项报价。</p>
@@ -112,6 +110,11 @@ function QuotaWorkspace() {
         <RateEditor key={`${rate?.model}:${loadedRevision}`} rate={rate} rates={data.rates} write={write} />
       </>}
     </fieldset>}
+    {editingPlan !== null && <AccessDialog title={plan ? "编辑套餐" : "添加套餐"} busy={busy} close={() => setEditingPlan(null)}>
+          {error && <p role="alert" className="error">{error}</p>}
+          {stale && <button type="button" disabled={busy} onClick={refresh}>刷新额度</button>}
+          <fieldset className="quota-controls" disabled={busy || stale}><PlanEditor key={`${editingPlan}:${loadedRevision}`} plan={plan} write={write} /></fieldset>
+        </AccessDialog>}
   </div>;
 }
 
@@ -199,7 +202,7 @@ function RateEditor({ rate, rates, write }: { rate?: Rate; rates: Rate[]; write:
   </form>;
 }
 
-function KeyEditor({ item, plans, write }: { item: KeyQuota; plans: Plan[]; write: Write }) {
+export function KeyEditor({ item, plans, write }: { item: KeyQuota; plans: Plan[]; write: Write }) {
   const [planId, setPlanId] = useState(item.plan_id ?? "");
   const [period, setPeriod] = useState<Period>("5h");
   const [reason, setReason] = useState("");

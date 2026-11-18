@@ -91,40 +91,40 @@ test('套餐额度独立导航，读取失败可重试且不影响凭证表单',
 });
 
 test('套餐 CRUD、分配及跟随默认；周期时间与金额不丢精度', async t => {
-  const { page, data, btn, field, text, open, write } = await setup(t);
-  await open(); await btn('套餐管理').click(); assert.equal(await btn('删除套餐').count(), 0);
-  await field('管理套餐').selectOption(''); await field('套餐名称').fill('开发组');
+  const { page, data, btn, field, text, open, write } = await setup(t, { credentials: true });
+  await open(); assert.equal(await btn('Key 额度').count(), 0); await btn('添加套餐').click(); assert.equal(await btn('删除套餐').count(), 0);
+  await field('套餐名称').fill('开发组');
   const exact = '9007199254740993.123456789012345678';
   await field('5 小时上限（USD）').fill(exact); await field('7 天上限（USD）').fill('9900000000000000');
   const body = { name: '开发组', limit_5h_usd: exact, limit_7d_usd: '9900000000000000' };
   const p = { ...body, id: 'dev' };
   await write('保存套餐', 'POST', '/api/quota/plans', body, () => data.plans.push(p));
-  await field('管理套餐').selectOption('dev'); assert.equal(await field('5 小时上限（USD）').inputValue(), exact);
+  await page.getByRole('row').filter({ hasText: '开发组' }).getByRole('button', { name: '编辑' }).click(); assert.equal(await field('5 小时上限（USD）').inputValue(), exact);
   await field('套餐名称').fill('开发'); await write('保存套餐', 'PUT', '/api/quota/plans/dev', { ...body, name: '开发' }, () => { p.name = '开发'; });
-  await btn('Key 额度').click(); await field('虚拟 Key').selectOption(keyId);
-  await text('$0.000000000000000123 / $10').waitFor(); await text('$3 / 不限额').waitFor();
+  await page.getByRole('link', { name: '虚拟 API Key', exact: true }).click(); await page.getByRole('row').filter({ hasText: '开发凭证' }).getByRole('button', { name: '套餐' }).click();
+  await page.getByRole('dialog').getByText('$0.000000000000000123 / $10', { exact: true }).waitFor(); await text('$3 / 不限额').waitFor();
   await text(await page.evaluate(() => new Date(1795000000 * 1000).toLocaleString())).waitFor();
   for (const id of ['dev', '']) {
     await field('分配套餐').selectOption(id);
     await write('保存分配', 'PUT', '/api/quota/keys/key-a/plan', { plan_id: id || null }, () => Object.assign(data.keys[0], { plan_id: id || null, effective_plan_id: id || 'default' }));
     assert.equal(await btn('保存分配').isDisabled(), true);
   }
-  await btn('套餐管理').click(); await write('删除套餐', 'DELETE', '/api/quota/plans/dev', {}, () => data.plans.pop(), /开发/);
+  await btn('关闭弹窗').click(); await open(); await page.getByRole('row').filter({ hasText: '开发' }).getByRole('button', { name: '编辑' }).click(); await write('删除套餐', 'DELETE', '/api/quota/plans/dev', {}, () => data.plans.pop(), /开发/);
 });
 
 test('单周期重置及缺账：原因、确认、按请求入账、审计与 Key 隔离', async t => {
-  const { page, data, handlers, btn, field, text, open, write, writes } = await setup(t);
-  await open(); await field('虚拟 Key').selectOption(keyId); await text('重置单个周期').click();
+  const { page, data, handlers, btn, field, text, open, write, writes } = await setup(t, { credentials: true });
+  await btn('生成 API Key').waitFor(); await page.getByRole('row').filter({ hasText: '开发凭证' }).getByRole('button', { name: '套餐' }).click(); await text('重置单个周期').click();
   await field('重置原因').fill('   '); assert.equal(await btn('重置所选周期').isDisabled(), true);
   await field('重置周期').selectOption('7d'); await field('重置原因').fill(' 管理员核实 ');
   page.once('dialog', d => d.dismiss()); await btn('重置所选周期').click(); assert.equal(writes.length, 0);
   await write('重置所选周期', 'POST', '/api/quota/keys/key-a/reset', { period: '7d', reason: '管理员核实' }, undefined, /key-a.*7 天/);
   let release; const gate = new Promise(r => { release = r; });
   handlers.set('GET /api/quota/keys/key-a/pending', async route => { await gate; await route.fulfill({ json: { requests: [{ request_id: 'r-1' }] } }); });
-  await btn('查看待核对请求').click(); await text('正在读取缺账明细…').waitFor(); await field('虚拟 Key').selectOption('key-b'); release();
+  await btn('查看待核对请求').click(); await text('正在读取缺账明细…').waitFor(); await btn('关闭弹窗').click(); await page.getByRole('row').filter({ hasText: '测试凭证' }).getByRole('button', { name: '套餐' }).click(); release();
   handlers.set('GET /api/quota/keys/key-b/pending', route => route.fulfill({ json: { requests: [] } }));
   await btn('查看待核对请求').click(); await text('没有待核对请求。').waitFor(); assert.equal(await field('待核对请求').count(), 0);
-  await field('虚拟 Key').selectOption(keyId); await btn('查看待核对请求').click(); await field('待核对请求').selectOption('r-1');
+  await btn('关闭弹窗').click(); await page.getByRole('row').filter({ hasText: '开发凭证' }).getByRole('button', { name: '套餐' }).click(); await btn('查看待核对请求').click(); await field('待核对请求').selectOption('r-1');
   const exact = '0.123456789012345678'; await field('核实金额（USD）').fill(exact); assert.equal(await btn('确认核对入账').isDisabled(), true);
   await field('核对原因').fill('与账单一致'); await write('确认核对入账', 'POST', '/api/quota/keys/key-a/reconcile', { request_id: 'r-1', amount_usd: exact, reason: '与账单一致' }, () => { data.keys[0].pending_count = 0; }, /r-1.*0\.123456789012345678/);
   await text('（0 笔待核对）').waitFor();
@@ -167,13 +167,13 @@ test('官方价仅手动同步，失败保留原价；约定价、候选缺价�
 });
 
 test('写入响应失败时不假定未生效，不重放；只读刷新后显示服务端状态', async t => {
-  const { handlers, data, btn, field, open, page, text, writes } = await setup(t);
-  await open(); await field('虚拟 Key').selectOption(keyId); await field('分配套餐').selectOption('default');
+  const { handlers, data, btn, field, page, text, writes } = await setup(t, { credentials: true });
+  await btn('生成 API Key').waitFor(); await page.getByRole('row').filter({ hasText: '开发凭证' }).getByRole('button', { name: '套餐' }).click(); await field('分配套餐').selectOption('default');
   handlers.set('PUT /api/quota/keys/key-a/plan', route => {
     data.keys[0].plan_id = 'default'; return route.fulfill({ status: 503, json: { detail: '模拟写入响应失败' } });
   });
-  await btn('保存分配').click(); await page.getByRole('alert').filter({ hasText: '请刷新额度' }).waitFor();
-  assert.equal(await btn('保存分配').isDisabled(), true); await btn('刷新额度').click();
+  await btn('保存分配').click(); await page.getByRole('alert').filter({ hasText: '重新读取额度' }).waitFor();
+  assert.equal(await btn('保存分配').isDisabled(), true); await btn('重新读取额度').click();
   await text('生效套餐：默认（指定套餐）').waitFor(); assert.equal(writes.length, 1);
 });
 
