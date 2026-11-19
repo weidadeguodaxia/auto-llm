@@ -302,10 +302,33 @@ async def fetch_prices(*, transport=None, require_full_page=False):
     return _document(parser)
 
 
+# Gemini 4 effort slugs listed by Google Antigravity's `agy models` example:
+# https://antigravity.google/docs/cli/headless/#select-a-model-effort-or-agent
+# Native API thinking levels alone do not establish that a slug exists.
+_GEMINI_EFFORT_SUFFIXES = {
+    'gemini-4-hydrogen': ('low', 'medium', 'high', 'xhigh'),
+    'gemini-4-neon': ('low', 'medium', 'high', 'xhigh'),
+    'gemini-4-carbon': ('low', 'medium', 'high'),
+    'gemini-4-argon': ('medium', 'high'),
+}
+
+
+def gemini_effort_base(model):
+    base, separator, effort = model.rpartition('-')
+    if separator and effort in _GEMINI_EFFORT_SUFFIXES.get(base, ()):
+        return base
+    return None
+
+
 def catalog_name(document, model):
-    # Prefer an exact match in either modality; only date snapshots can inherit a base rate.
-    if model in document.get('models', {}) or model in document.get('image_models', {}):
+    official = document.get('models', {})
+    if model in official or model in document.get('image_models', {}):
         return model
+    base = gemini_effort_base(model)
+    # Leave exact contracts to quota_pricing rather than shadowing them with an inferred official rate.
+    if base in official and model not in document.get('contract_rates', {}):
+        return base
+    # Keep existing date-snapshot lookup independent of the Gemini alias rule.
     return re.sub(r'-\d{4}-\d{2}-\d{2}$', '', model)
 
 

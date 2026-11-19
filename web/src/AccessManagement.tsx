@@ -4,7 +4,7 @@ import { api, ApiError, modelLabel, type AccessSnapshot, type Config, type Model
 import AccessDialog from "./AccessDialog";
 import { compareUsage, KeyPlan, QuotaPercent, type QuotaSummary } from "./KeyQuotaSummary";
 import ModelCapabilities from "./ModelCapabilities";
-import { manufacturer, type Catalog } from "./ReferencePrices";
+import { geminiBaseModelId, geminiEffortAliases, manufacturer, type Catalog } from "./ReferencePrices";
 import { KeyEditor, type Write } from "./QuotaManagement";
 
 const EMPTY: AccessSnapshot = { revision: 0, providers: [], virtual_keys: [] };
@@ -426,7 +426,7 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
     for (const provider of reference?.providers ?? []) for (const model of provider.models) {
       const name = manufacturer(provider, model);
       if (name === "其他 / 未明确") continue;
-      for (const id of [model.id, model.canonical_model_id]) {
+      for (const id of [model.id, ...geminiEffortAliases(model.id), geminiBaseModelId(model.id), model.canonical_model_id]) {
         if (!id) continue;
         const values = matches.get(id) ?? new Set<string>(); values.add(name); matches.set(id, values);
       }

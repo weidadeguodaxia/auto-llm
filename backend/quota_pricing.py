@@ -6,7 +6,7 @@ from decimal import Decimal, InvalidOperation
 import json
 
 from backend.vision_inputs import media_types, uses_vision_input_rate
-from backend.pricing import catalog_name
+from backend.pricing import catalog_name, gemini_effort_base
 from backend.sqlite_writer import open_database
 
 
@@ -111,6 +111,9 @@ def model_rate(document, model):
             rate['long'] = normalize(long)
         return rate
     contract = document.get('contract_rates', {}).get(model)
+    if contract is None:
+        base = gemini_effort_base(model)
+        contract = document.get('contract_rates', {}).get(base) if base else None
     if contract is not None:
         return {**validate_rate(contract), 'contract': True}
     raise QuotaPriceError('上游模型未配置可用美元费率')

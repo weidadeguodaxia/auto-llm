@@ -11,6 +11,48 @@ DOC = {'models': {'text-a': {**RATE, 'cache_write_30m': '3', 'cache_write_12h': 
 
 
 class QuotaPriceTests(TestCase):
+    def test_gemini_effort_alias_matches_known_base_price_only(self):
+        from backend.pricing import catalog_name, estimate
+
+        hydrogen = {'input': 2.5, 'output': 10, 'cached_input': 0.25,
+                    'cache_write': 3, 'cache_write_30m': 3, 'cache_write_12h': 6.25}
+        doc = {
+            'version': 'fixture',
+            'models': {'gemini-4-hydrogen': hydrogen},
+            'image_models': {},
+            'contract_rates': {},
+        }
+        self.assertEqual(catalog_name(doc, 'gemini-4-hydrogen-medium'), 'gemini-4-hydrogen')
+        self.assertEqual(model_rate(doc, 'gemini-4-hydrogen-medium')['input'], RATE['input'])
+        row = {'upstream_model': 'gemini-4-hydrogen-medium', 'input_tokens': 1000,
+               'output_tokens': 100, 'cached_tokens': 0}
+        estimate(row, doc)
+        self.assertEqual(row['cost_usd'], 0.0035)
+        self.assertEqual(catalog_name(doc, 'gemini-4-hydrogen-xl'), 'gemini-4-hydrogen-xl')
+        self.assertEqual(catalog_name(doc, 'gemini-4-argon-low'), 'gemini-4-argon-low')
+
+    def test_gemini_effort_contract_rate_overrides_inferred_base_rate(self):
+        from backend.pricing import catalog_name
+
+        doc = {
+            'models': {'gemini-4-hydrogen': {**RATE, 'cache_write_30m': '3', 'cache_write_12h': '6.25'}},
+            'image_models': {},
+            'contract_rates': {
+                'gemini-4-hydrogen': {**RATE, 'input': '8'},
+                'gemini-4-hydrogen-medium': {**RATE, 'input': '9'},
+            },
+        }
+        self.assertEqual(catalog_name(doc, 'gemini-4-hydrogen-medium'), 'gemini-4-hydrogen-medium')
+        self.assertEqual(model_rate(doc, 'gemini-4-hydrogen-medium')['input'], '9')
+
+    def test_gemini_effort_alias_can_reuse_an_explicit_base_contract_rate(self):
+        self.assertEqual(
+            model_rate({'models': {}, 'image_models': {}, 'contract_rates': {
+                'gemini-4-hydrogen': RATE,
+            }}, 'gemini-4-hydrogen-medium')['input'],
+            RATE['input'],
+        )
+
     def test_signed_fast_tariff_short_long_fallback_and_missing_tier(self):
         from backend.price_feed import bundled_prices
         doc = bundled_prices()

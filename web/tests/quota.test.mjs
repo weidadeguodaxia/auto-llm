@@ -508,7 +508,10 @@ test('多厂商参考价格按厂商与平台筛选且不修改费率', async t 
   const { page, handlers, open, writes, reads } = await setup(t);
   handlers.set('GET /api/quota/reference-prices', route => route.fulfill({ json: {
     source: 'https://models.dev/api.json', collected_at: '2026-11-19T00:00:00Z', providers: [
-      { id: 'google', name: 'Google', models: [{ id: 'gemini-test', name: 'Gemini', canonical_model_id: null, cost: { input: 0.25, output: 0, cache_read: 0.025 } }] },
+      { id: 'google', name: 'Google', models: [
+        { id: 'gemini-test', name: 'Gemini', canonical_model_id: null, cost: { input: 0.25, output: 0, cache_read: 0.025 } },
+        { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', canonical_model_id: 'google/gemini-4-hydrogen', cost: { input: 1.5, output: 7.5, cache_read: 0.075 } },
+      ] },
       { id: 'openrouter', name: 'OpenRouter', models: [{ id: 'anthropic/claude-test', name: 'Claude', canonical_model_id: 'anthropic/claude-test', cost: { input: 3, output: 15 } }] },
     ] } }));
   await open(); await page.getByRole('button', { name: '模型费率', exact: true }).click();
@@ -516,10 +519,15 @@ test('多厂商参考价格按厂商与平台筛选且不修改费率', async t 
   await page.getByText('查看多厂商参考价格（models.dev）').click();
   const section = page.getByRole('region', { name: '多厂商参考价格' });
   await section.getByText('gemini-test', { exact: true }).waitFor();
+  await section.getByLabel('搜索模型').fill('gemini-4-hydrogen-medium');
+  await section.getByText('gemini-4-hydrogen', { exact: true }).waitFor();
+  assert.equal(await section.getByText('$7.5', { exact: true }).count(), 1);
+  await section.getByLabel('搜索模型').fill('');
   assert.equal(await section.getByText('$0', { exact: true }).count(), 1);
-  assert.equal(await section.getByText('—', { exact: true }).count(), 3);
+  assert.equal(await section.getByText('—', { exact: true }).count(), 4);
   await section.getByLabel('模型厂商').selectOption('Anthropic');
   assert.equal(await section.getByText('gemini-test').count(), 0);
+  assert.equal(await section.getByText('gemini-4-hydrogen').count(), 0);
   assert.equal(await section.getByText('anthropic/claude-test').count(), 1);
   await section.getByLabel('报价平台').selectOption('google');
   assert.equal(await section.getByText('匹配 0 条', { exact: false }).count(), 1);
@@ -558,10 +566,10 @@ test('虚拟凭证按名称和生效套餐筛选，并按精确使用率降序�
 test('模型名单从上游批量添加，按费率参考匹配厂商且不自动保存', async t => {
   const { page, handlers, btn, writes } = await setup(t, { credentials: true, modelConfig: true });
   handlers.set('GET /api/model-catalog', route => route.fulfill({ status: 503, json: { detail: 'offline' } }));
-  handlers.set('POST /api/providers/provider-a/models', route => route.fulfill({ json: { data: [{ id: 'alpha' }, { id: 'beta' }, { id: 'unknown' }, { id: 'conflict' }, { id: 'alpha' }] } }));
+  handlers.set('POST /api/providers/provider-a/models', route => route.fulfill({ json: { data: [{ id: 'alpha' }, { id: 'beta' }, { id: 'unknown' }, { id: 'conflict' }, { id: 'gemini-4-hydrogen-medium' }, { id: 'alpha' }] } }));
   const model = (id, canonical_model_id) => ({ id, name: id, canonical_model_id, cost: {}, last_updated: null });
   handlers.set('GET /api/quota/reference-prices', route => route.fulfill({ json: { providers: [
-    { id: 'platform', name: '平台', models: [model('alpha', 'openai/alpha'), model('beta', 'anthropic/beta'), model('conflict', 'openai/conflict'), model('conflict', 'google/conflict')] },
+    { id: 'platform', name: '平台', models: [model('alpha', 'openai/alpha'), model('beta', 'anthropic/beta'), model('conflict', 'openai/conflict'), model('conflict', 'google/conflict'), model('gemini-4-hydrogen', 'google/gemini-4-hydrogen')] },
   ] } }));
   await page.getByRole('link', { name: '模型名单及映射', exact: true }).click();
   await btn('从上游批量添加').click();
@@ -572,6 +580,7 @@ test('模型名单从上游批量添加，按费率参考匹配厂商且不自�
   assert.match(await dialog.getByText('alpha', { exact: false }).innerText(), /OpenAI/);
   assert.match(await dialog.getByText('conflict', { exact: false }).innerText(), /厂商冲突/);
   assert.match(await dialog.getByText('unknown', { exact: false }).innerText(), /未匹配/);
+  assert.match(await dialog.getByText('gemini-4-hydrogen-medium', { exact: false }).innerText(), /Google/);
   await dialog.getByLabel('模型厂商').selectOption('OpenAI');
   await dialog.getByRole('button', { name: '选择筛选结果' }).click();
   await dialog.getByLabel('模型厂商').selectOption('全部');

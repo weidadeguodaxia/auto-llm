@@ -5,6 +5,21 @@ export type ReferenceModel = { id: string; name: string; canonical_model_id: str
 export type ReferenceProvider = { id: string; name: string; models: ReferenceModel[] };
 export type Catalog = { source: string; collected_at: string; providers: ReferenceProvider[] };
 const manufacturers: Record<string, string> = { openai: "OpenAI", google: "Google", anthropic: "Anthropic", deepseek: "DeepSeek", xai: "xAI", "x-ai": "xAI", alibaba: "Alibaba", qwen: "Alibaba", moonshotai: "Moonshot AI", mistralai: "Mistral AI", meta: "Meta", "meta-llama": "Meta", cohere: "Cohere" };
+const geminiEfforts: Record<string, readonly string[]> = {
+  "gemini-4-hydrogen": ["low", "medium", "high", "xhigh"],
+  "gemini-4-neon": ["low", "medium", "high", "xhigh"],
+  "gemini-4-carbon": ["low", "medium", "high"],
+  "gemini-4-argon": ["medium", "high"],
+};
+export function geminiBaseModelId(id: string): string | null {
+  const split = id.lastIndexOf("-");
+  if (split < 0) return null;
+  const base = id.slice(0, split), effort = id.slice(split + 1);
+  return geminiEfforts[base]?.includes(effort) ? base : null;
+}
+export function geminiEffortAliases(id: string): string[] {
+  return (geminiEfforts[id] ?? []).map(effort => `${id}-${effort}`);
+}
 export function manufacturer(provider: ReferenceProvider, model: ReferenceModel) {
   const prefix = model.canonical_model_id?.split("/")[0]?.toLowerCase();
   // Only explicit canonical identities or a known first-party platform count.
@@ -29,7 +44,13 @@ export default function ReferencePrices() {
   }, [opened, data]);
   const rows = useMemo(() => (data?.providers ?? []).flatMap(p => p.models.map(m => ({ provider: p, model: m, maker: manufacturer(p, m) }))), [data]);
   const makers = useMemo(() => Array.from(new Set(rows.map(r => r.maker))).sort(), [rows]);
-  const filtered = useMemo(() => rows.filter(r => (maker === "全部" || r.maker === maker) && (provider === "全部" || r.provider.id === provider) && (!query.trim() || `${r.model.id} ${r.model.name} ${r.provider.name}`.toLowerCase().includes(query.trim().toLowerCase()))), [rows, maker, provider, query]);
+  const filtered = useMemo(() => rows.filter(r => {
+    const needle = query.trim().toLowerCase();
+    const baseNeedle = geminiBaseModelId(needle);
+    const modelMatches = !needle || `${r.model.id} ${r.model.name} ${r.provider.name}`.toLowerCase().includes(needle) ||
+      (!!baseNeedle && r.model.id.toLowerCase() === baseNeedle);
+    return (maker === "全部" || r.maker === maker) && (provider === "全部" || r.provider.id === provider) && modelMatches;
+  }), [rows, maker, provider, query]);
   const size = 50, pages = Math.max(1, Math.ceil(filtered.length / size)), current = Math.min(page, pages - 1);
   return <section aria-label="多厂商参考价格">
     <details open={opened} onToggle={e => setOpened(e.currentTarget.open)}><summary>查看多厂商参考价格（models.dev）</summary>
