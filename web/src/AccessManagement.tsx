@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, Copy, Eye, Loader2, Pencil, Plus, Power, RotateCcw, Terminal, Trash2, X } from "lucide-react";
 import { api, ApiError, modelLabel, type AccessSnapshot, type Config, type Model, type Provider, type VirtualKey } from "./types";
 import AccessDialog from "./AccessDialog";
-import { KeyPlan, QuotaPercent, type QuotaSummary } from "./KeyQuotaSummary";
+import { compareUsage, KeyPlan, QuotaPercent, type QuotaSummary } from "./KeyQuotaSummary";
 import ModelCapabilities from "./ModelCapabilities";
 import { KeyEditor, type Write } from "./QuotaManagement";
 
@@ -76,6 +76,9 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
   const [manualModel, setManualModel] = useState("");
   const [secret, setSecret] = useState("");
   const [copied, setCopied] = useState(false);
+  const [keySearch, setKeySearch] = useState("");
+  const [planFilter, setPlanFilter] = useState("");
+  const [keySort, setKeySort] = useState<"original" | "5h" | "7d">("original");
   const [quota, setQuota] = useState<QuotaSummary | null>(null);
   const [quotaError, setQuotaError] = useState("");
   const [quotaLoading, setQuotaLoading] = useState(view === "keys");
@@ -232,7 +235,13 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
   const providersView = view === "providers";
   const provider = data.providers.find((item) => item.id === selected);
   const virtualKey = data.virtual_keys.find((item) => item.id === selected);
-  const rows = providersView ? data.providers : data.virtual_keys;
+  const quotaByKey = new Map(quota?.keys.map(item => [item.key_id, item]));
+  const filteredKeys = data.virtual_keys.filter(item =>
+    item.name.toLocaleLowerCase().includes(keySearch.trim().toLocaleLowerCase()) &&
+    (!planFilter || quotaByKey.get(item.id)?.effective_plan_id === planFilter));
+  if (keySort !== "original") filteredKeys.sort((a, b) =>
+    compareUsage(quotaByKey.get(a.id)?.windows[keySort], quotaByKey.get(b.id)?.windows[keySort]));
+  const rows = providersView ? data.providers : filteredKeys;
   function startProvider(item?: Provider) {
     setSelected(item?.id ?? "new"); setSecret(""); setError(""); setMessage(""); setCatalogError(""); setCatalog([]); setManualModel("");
     setProviderDraft(item ? { name: item.name, type: item.type, base_url: item.base_url, api_key: "", model_whitelist: [...item.model_whitelist], enabled: item.enabled, clear_api_key: false } : newProvider());
@@ -345,13 +354,19 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
             {quotaError || (quota ? `${quota.enabled ? "额度拦截已开启" : "额度拦截未开启"} · 已用占比${quotaReadAt ? ` · 更新于 ${quotaReadAt.toLocaleTimeString()}` : ""}` : "正在读取套餐额度…")}
           </p><div className="key-quota-toolbar-actions"><button disabled={quotaLoading || quotaBusy} onClick={() => setQuotaRevision(n => n + 1)}><RotateCcw size={14} />{quotaLoading ? "读取中…" : "刷新额度"}</button><button disabled={quotaLoading || quotaBusy || !quota || quotaStale} onClick={() => { setResetPlan(""); setResetError(""); setResetUncertain(false); setResetDialog(true); }}>一键全部重置</button></div>
         </div>}
+        {!providersView && <div className="key-filters">
+          <label>凭证名称<input type="search" aria-label="检索凭证名称" placeholder="输入凭证名称" value={keySearch} onChange={event => setKeySearch(event.target.value)} /></label>
+          <label>套餐<select aria-label="筛选套餐" value={planFilter} disabled={!quota} onChange={event => setPlanFilter(event.target.value)}><option value="">所有套餐</option>{quota?.plans.map(plan => <option key={plan.id} value={plan.id}>{plan.name}</option>)}</select></label>
+          <label>排序<select aria-label="凭证排序" value={keySort} onChange={event => setKeySort(event.target.value as "original" | "5h" | "7d")}><option value="original">默认顺序</option><option value="5h">5h 使用率从高到低</option><option value="7d">7d 使用率从高到低</option></select></label>
+          <span className="muted">按实际生效套餐筛选；不限额或使用率未知的凭证排在末尾。</span>
+        </div>}
         {!providersView && !quotaKey && quotaActionError && <p role="alert" className="error">{quotaActionError}</p>}
         {!providersView && !quotaKey && quotaNotice && <p role="status" className="saved">{quotaNotice}</p>}
         {providersView && <div className="provider-type-tabs" role="tablist" aria-label="服务商类型"><button role="tab" aria-selected="true" aria-controls="provider-list-openai" id="provider-type-openai">OpenAI</button></div>}
         {providersView ? <div id="provider-list-openai" role="tabpanel" aria-labelledby="provider-type-openai">
           {!data.providers.length ? <div className="empty-row"><p>尚未添加服务商。</p><p>添加服务商后，即可使用同类型全局映射并授权给客户端。</p></div> : data.providers.map((item) => <button key={item.id} className={`access-list-row ${selected === item.id ? "selected" : ""}`} disabled={busy} onClick={() => startProvider(item)}><span className="row-identity"><b>{item.name}</b><small>{item.base_url}</small></span><span className={item.enabled ? "status" : "status off"}>{item.enabled ? "已启用" : "已停用"}</span></button>)}
         </div> : <div className="key-table-scroll"><table className="key-table"><thead><tr><th>虚拟凭证名称</th><th>API Key</th><th>套餐</th><th className="quota-column">5h 已用</th><th className="quota-column">7d 已用</th><th>状态</th><th>操作</th></tr></thead><tbody>
-          {!data.virtual_keys.length ? <tr><td colSpan={7} className="key-table-empty">尚未生成虚拟 API Key。先配置服务商和模型映射，再生成客户端使用的 Key。</td></tr> : data.virtual_keys.map((item) => { const itemQuota = quota?.keys.find(k => k.key_id === item.id); return <tr key={item.id} className={selected === item.id ? "selected" : ""}>
+          {!data.virtual_keys.length ? <tr><td colSpan={7} className="key-table-empty">尚未生成虚拟 API Key。先配置服务商和模型映射，再生成客户端使用的 Key。</td></tr> : !filteredKeys.length ? <tr><td colSpan={7} className="key-table-empty">{!quota && planFilter ? "套餐数据不可用，请刷新后重试。" : "没有符合筛选条件的虚拟凭证。"}</td></tr> : filteredKeys.map((item) => { const itemQuota = quotaByKey.get(item.id); return <tr key={item.id} className={selected === item.id ? "selected" : ""}>
             <td>{item.name}</td><td><div className="key-mask"><code>{item.key_prefix}****{item.key_suffix ?? ""}</code><button className="icon-button" aria-label={`复制${item.name}的 API Key`} title={item.key_revealable ? "复制 API Key" : "旧密钥无法还原"} disabled={busy || !item.key_revealable} onClick={() => void copyKey(item)}><Copy size={15} /></button></div>{!item.key_revealable && <small className="muted">旧密钥无法还原</small>}</td>
             <td><KeyPlan quota={itemQuota} plans={quota?.plans} loading={quotaLoading} /></td>
             <td className="quota-column"><QuotaPercent window={itemQuota?.windows["5h"]} period="5h" loading={quotaLoading} /></td>

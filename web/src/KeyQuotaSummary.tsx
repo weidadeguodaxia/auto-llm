@@ -9,6 +9,18 @@ function units(value: string) {
   const [whole, fraction = ""] = value.split(".");
   return BigInt(whole + fraction.padEnd(18, "0"));
 }
+// Compare exact ratios, rather than the rounded percentages shown in the table.
+export function compareUsage(a?: WindowUsage, b?: WindowUsage) {
+  const ratio = (window?: WindowUsage) => {
+    if (!window || window.limit_usd === null) return null;
+    const used = units(window.used_usd), limit = units(window.limit_usd);
+    return used === null || limit === null || limit <= 0n ? null : { used, limit };
+  };
+  const left = ratio(a), right = ratio(b);
+  if (!left || !right) return left ? -1 : right ? 1 : 0;
+  const difference = left.used * right.limit - right.used * left.limit;
+  return difference > 0n ? -1 : difference < 0n ? 1 : 0;
+}
 // Round decimal strings using integer arithmetic; the ledger remains unchanged.
 function money(value: string) {
   const amount = units(value);

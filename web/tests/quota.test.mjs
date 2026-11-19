@@ -525,3 +525,32 @@ test('多厂商参考价格按厂商与平台筛选且不修改费率', async t 
   assert.equal(await section.getByText('匹配 0 条', { exact: false }).count(), 1);
   assert.deepEqual(writes, []);
 });
+
+test('虚拟凭证按名称和生效套餐筛选，并按精确使用率降序排序', async t => {
+  const { page, data, access, writes, field } = await setup(t, { credentials: true });
+  data.plans.push({ ...plan, id: 'team', name: '团队套餐' });
+  data.keys[1].windows = structuredClone(data.keys[1].windows);
+  data.keys[0].windows['5h'].used_usd = '1.000000000000000001';
+  data.keys[1].windows['5h'].used_usd = '1.000000000000000002';
+  data.keys[1].effective_plan_id = 'team';
+  data.keys[1].plan_id = 'team';
+  data.keys[0].windows['7d'] = { used_usd: '5', limit_usd: '10', expires_at: null };
+  access.virtual_keys.push({ ...access.virtual_keys[0], id: 'key-c', name: '其他凭证' });
+  data.keys.push({ ...structuredClone(data.keys[0]), key_id: 'key-c', windows: { '5h': { used_usd: '500', limit_usd: null, expires_at: null }, '7d': { used_usd: '0', limit_usd: '10', expires_at: null } } });
+  await page.reload();
+  await field('筛选套餐').locator('option[value=team]').waitFor({ state: 'attached' });
+  const names = async () => page.locator('.key-table tbody tr td:first-child').allTextContents();
+  await field('凭证排序').selectOption('5h');
+  assert.deepEqual(await names(), ['测试凭证', '开发凭证', '其他凭证']);
+  await field('凭证排序').selectOption('7d');
+  assert.deepEqual(await names(), ['开发凭证', '其他凭证', '测试凭证']);
+  await field('筛选套餐').selectOption('default');
+  assert.deepEqual(await names(), ['开发凭证', '其他凭证']);
+  await field('检索凭证名称').fill('开发');
+  assert.deepEqual(await names(), ['开发凭证']);
+  await field('检索凭证名称').fill('不存在');
+  await page.getByText('没有符合筛选条件的虚拟凭证。').waitFor();
+  await page.setViewportSize({ width: 390, height: 800 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.deepEqual(writes, []);
+});
