@@ -12,6 +12,7 @@ from backend.access_runtime import mapping_upstream
 from backend.access_store import AccessStoreError
 from backend.quota import QuotaError
 from backend.price_feed import display_prices
+from backend.reference_prices import missing_rate_suggestions
 
 
 class Input(BaseModel):
@@ -148,6 +149,7 @@ def build_router(main):
                         'synced_at', 'collected_at', 'version', 'models', 'long_context_models', 'image_models', 'image_price_note',
                         'fast_models', 'fast_long_context_models', 'fast_collected_at')},
                     'enabled': pricing.enabled(usage.path), 'missing_models': sorted(missing),
+                    'suggested_base_rates': missing_rate_suggestions(missing),
                     'has_usable_rate': has_usable_rate, 'unsupported_billing_models': [],
                     'required_missing_models': sorted(required_missing), 'plans': store.plans(),
                     'keys': [{**store.status(k), 'key_name': v['name']} for k, v in rows.items()], 'rates': pricing.rates(usage)}

@@ -72,8 +72,11 @@ class QuotaRuntimeTests(AccessApiFixture):
         self.assertIn(base + '-low', summary['missing_models'])
         self.assertNotIn(base + '-high', summary['missing_models'])
         self.assertNotIn(base, summary['missing_models'])
+        self.assertIn(base, [r['model'] for r in summary['suggested_base_rates']])
         quota_pricing.set_rate(self.usage, base, {**RATE, 'input': str(Decimal(RATE['input']) * 2)})
-        self.assertNotIn(base + '-low', (await self.client.get('/api/quota')).json()['missing_models'])
+        updated = (await self.client.get('/api/quota')).json()
+        self.assertNotIn(base + '-low', updated['missing_models'])
+        self.assertNotIn(base, [r['model'] for r in updated['suggested_base_rates']])
 
         async def respond(request):
             return httpx.Response(200, json={'object': 'response', 'id': 'test', 'status': 'completed',

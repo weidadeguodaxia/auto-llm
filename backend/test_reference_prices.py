@@ -1,6 +1,6 @@
 """Offline reference catalog safety checks."""
 import unittest
-from backend.reference_prices import catalog
+from backend.reference_prices import catalog, missing_rate_suggestions
 from backend import quota_pricing
 
 
@@ -19,6 +19,16 @@ class ReferencePriceTests(unittest.TestCase):
     def test_reference_price_is_not_a_billable_rate(self):
         with self.assertRaises(quota_pricing.QuotaPriceError):
             quota_pricing.model_rate({'models': {}, 'image_models': {}, 'contract_rates': {}}, 'gemini-3.1-flash-lite')
+
+    def test_missing_google_effort_variants_match_exact_base_reference_once(self):
+        families = {'gemini-4-argon': ['high', 'low', 'medium'], 'gemini-4-neon': ['high', 'low', 'medium', 'xhigh']}
+        missing = {f'{base}-{level}' for base, levels in families.items() for level in levels}
+        missing.update(['gemini-4-carbon', 'gemini-4-hydrogen-tiered-high', 'gemini-4-neon-other'])
+        rows = missing_rate_suggestions(missing)
+        self.assertEqual([r['model'] for r in rows], ['gemini-4-argon', 'gemini-4-carbon', 'gemini-4-neon'])
+        for row in rows:
+            self.assertEqual(quota_pricing.validate_rate(row)['input'], row['input'])
+            self.assertIsNone(row['cache_write'])
 
 class ReferenceEndpointTests(unittest.IsolatedAsyncioTestCase):
     async def test_requires_admin_and_only_exposes_bundled_reference(self):

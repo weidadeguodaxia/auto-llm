@@ -218,6 +218,28 @@ test('官方价仅手动同步，失败保留原价；约定价、候选缺价�
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 });
 
+test('缺价按基础模型去重，匹配到的参考价仅在管理员保存后成为约定价', async t => {
+  const { page, open, btn, field, data, writes, write } = await setup(t);
+  const base = 'gemini-4-neon', prices = { input: '3', output: '15', cached_input: '0.15', cache_write: null };
+  data.missing_models = [base + '-low', base + '-high', 'gemini-4-carbon'];
+  data.required_missing_models = [base + '-low', base + '-high'];
+  data.suggested_base_rates = [{ model: base, ...prices }];
+  await open();
+  await page.getByText(/^配置模型未匹配结算价：gemini-4-neon、gemini-4-carbon。/).waitFor();
+  assert.ok(await btn('开启全局额度拦截').isDisabled());
+  await btn('模型费率').click(); await field('管理费率').selectOption(base);
+  assert.equal(await field('模型名称').inputValue(), base);
+  assert.equal(await field('缓存读取').inputValue(), prices.cached_input);
+  assert.equal(await field('缓存写入').inputValue(), '');
+  assert.deepEqual(writes, []);
+  await field('输入').fill('2.5');
+  await write('保存费率', 'PUT', '/api/quota/rates/' + base, { ...prices, input: '2.5' }, () => {
+    data.missing_models = ['gemini-4-carbon']; data.required_missing_models = []; data.suggested_base_rates = [];
+    data.has_usable_rate = true; data.rates.push({ model: base, ...prices, input: '2.5' });
+  });
+  assert.equal(await field('输入').inputValue(), '2.5');
+});
+
 test('写入响应失败时不假定未生效，不重放；只读刷新后显示服务端状态', async t => {
   const { handlers, data, btn, field, page, text, writes } = await setup(t, { credentials: true });
   await btn('生成 API Key').waitFor(); await page.getByRole('row').filter({ hasText: '开发凭证' }).getByRole('button', { name: '套餐' }).click(); await field('分配套餐').selectOption('default');
@@ -251,7 +273,7 @@ test('仅有生图报价时，可用费率允许显式启用，不完整的策�
   data.official_prices.image_models.partial = { text: { input: 3 } };
   await open(); await btn('模型费率').click(); await text('查看官方价格列表').click();
   await checkImageSnapshot(page);
-  const missing = page.getByText(/^配置模型未匹配价格：/);
+  const missing = page.getByText(/^配置模型未匹配结算价：/);
   assert.match(await missing.innerText(), /partial/); assert.doesNotMatch(await missing.innerText(), /illustrator/);
   await page.getByText(/^自动优选策略中不可自动结算的候选：partial/).waitFor();
   assert.ok(await btn('开启全局额度拦截').isDisabled());
