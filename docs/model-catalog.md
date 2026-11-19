@@ -6,7 +6,7 @@ managed 模式的 `GET /v1/models` 同时返回 OpenAI 兼容的 `data` 和 Code
 
 ## 上游以 Gemini 型号后缀表示思考等级
 
-在「模型名单及映射 → 从上游批量添加」读取清单时，`gemini-4-neon-low`、`gemini-4-neon-high` 等已知后缀会折叠为一条 `gemini-4-neon`。勾选基础名即可；点击「保存配置」后，一条映射记录基础名和清单实际返回的等级（`upstream_efforts`），不补齐未发现的等级，也不修改已有映射。未识别的完整型号（如 `gemini-4-hydrogen-tiered-xhigh`）保持原样。
+在「模型名单及映射 → 从上游批量添加」读取清单时，`gemini-4-neon-low`、`gemini-4-neon-high` 等已知后缀会折叠为一条 `gemini-4-neon`。勾选基础名即可；点击「保存配置」后，一条映射记录基础名和清单实际返回的等级（`upstream_efforts`），不补齐未发现的等级，也不修改已有映射。`gemini-4-argon-low` 归入 `gemini-4-argon`；`gemini-4-hydrogen-tiered-high/xhigh` 归入独立的 `gemini-4-hydrogen-tiered`，不会路由到普通 Hydrogen。Tiered 可参考 Hydrogen 的厂商和报价，结算只使用具体后缀或 Tiered 基础名的费率。其他未识别的后缀（如 `-sonar`）保持原样。
 
 客户端以基础名和 `reasoning.effort` 提交；代理选择带后缀的上游型号，只消费 `effort`，保留 `reasoning.summary` 和其他字段。未指定等级时优先使用可用的 `medium`，否则使用可用的最低档；工具续轮沿用首轮型号及连接。目录只展示配置与已授权服务商白名单共同允许的等级。映射仍是类型全局的：等级来自读取时所选服务商的清单，不代表其他未设置白名单的同类型服务商一定支持相同型号。
 

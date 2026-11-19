@@ -4,7 +4,7 @@ import { api, ApiError, modelLabel, type AccessSnapshot, type Config, type Model
 import AccessDialog from "./AccessDialog";
 import { compareUsage, KeyPlan, QuotaPercent, type QuotaSummary } from "./KeyQuotaSummary";
 import ModelCapabilities from "./ModelCapabilities";
-import { geminiBaseModelId, geminiEffortAliases, manufacturer, type Catalog } from "./ReferencePrices";
+import { geminiBaseModelId, geminiEffortAliases, manufacturer, referenceFamily, type Catalog } from "./ReferencePrices";
 import { KeyEditor, type Write } from "./QuotaManagement";
 
 const EMPTY: AccessSnapshot = { revision: 0, providers: [], virtual_keys: [] };
@@ -438,7 +438,7 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
     return matches;
   }, [reference]);
   function modelMaker(id: string) {
-    const matches = makersByModel.get(id);
+    const matches = makersByModel.get(id) ?? makersByModel.get(referenceFamily(id) ?? "");
     return !matches?.size ? "未匹配" : matches.size === 1 ? [...matches][0] : "厂商冲突";
   }
   async function loadBatchCatalog() {
@@ -503,7 +503,7 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
     <div className="section-heading"><h2>客户端模型 → 上游模型</h2><div className="mapping-actions"><button onClick={add}><Plus size={14} />手动添加</button><button onClick={() => { setBatchOpen(true); setCatalog(null); setSelectedModels([]); setBatchError(""); setReferenceError(false); setQuery(""); setMaker("全部"); }}><Plus size={14} />从上游批量添加</button></div></div>
     {batchOpen && <AccessDialog title="从上游批量添加模型" busy={batchBusy} close={() => setBatchOpen(false)}>
       <div className="mapping-batch-fields"><label>上游服务商<select value={providerId} disabled={batchBusy} onChange={e => { setProviderId(e.target.value); setCatalog(null); setSelectedModels([]); setBatchError(""); }}><option value="">请选择已启用且配置密钥的服务商</option>{providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label><button type="button" disabled={!providerId || batchBusy} onClick={() => void loadBatchCatalog()}>{batchBusy ? "读取中…" : "读取模型清单"}</button></div>
-      <p className="muted">读取会访问所选上游。厂商根据本地费率参考目录精确匹配，仅供参考；模型映射仍对同类型服务商生效。</p>
+      <p className="muted">读取会访问所选上游。厂商优先按费率目录中的型号匹配，已知变体可参考同系列；厂商相同不代表结算价相同。模型映射仍对同类型服务商生效。</p>
       {batchError && <p className="error" role="alert">{batchError}</p>}
       {referenceError && <p className="error" role="alert">费率参考目录读取失败，厂商暂无法匹配，仍可选择模型。</p>}
       {catalog && <><div className="mapping-batch-fields"><label>搜索模型<input value={query} onChange={e => setQuery(e.target.value)} placeholder="输入模型名称" /></label><label>模型厂商<select value={maker} onChange={e => setMaker(e.target.value)}><option>全部</option>{makerOptions.map(value => <option key={value}>{value}</option>)}</select></label></div>

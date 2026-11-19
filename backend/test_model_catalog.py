@@ -220,11 +220,25 @@ class CatalogApiTests(AccessApiFixture):
         self.assertEqual(result.status_code, 403, result.text)
         self.assertEqual(len(self.calls), 5)
 
+    async def test_argon_low_and_tiered_hydrogen_round_trip_separately_from_plain(self):
+        families = {"gemini-4-argon": ["low"], "gemini-4-hydrogen": ["high"],
+                    "gemini-4-hydrogen-tiered": ["high", "xhigh"]}
+        for base, levels in families.items():
+            self.config.models.append(main.DemoModel(id=base, upstream=base, description=base, upstream_efforts=levels))
+        key = (await self.make_key(providers=["beta"], models=list(families)))["api_key"]
+        data = (await self.models(key)).json()["data"]
+        self.assertEqual({row["id"]: row["api_supported_reasoning_efforts"] for row in data}, families)
+        for base, levels in families.items():
+            for level in levels:
+                result = await self.post(key, {"model": base, "input": "fixture", "reasoning": {"effort": level}})
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(json.loads(self.calls[-1].content)["model"], f"{base}-{level}")
+
     def test_imported_efforts_require_a_known_base_and_unique_valid_levels(self):
         for upstream, efforts in (
             ("gemini-4-neon", []), ("gemini-4-neon", ["high", "high"]),
             ("gemini-4-neon-high", ["high"]), ("gemini-4-argon", ["xhigh"]),
-            ("gemini-4-hydrogen-tiered", ["xhigh"]), (None, ["medium"]),
+            ("gemini-4-hydrogen-tiered", ["low"]), (None, ["medium"]),
         ):
             with self.subTest(upstream=upstream, efforts=efforts), self.assertRaises(ValueError):
                 main.DemoModel(id="fixture", upstream=upstream, upstream_efforts=efforts, description="fixture")

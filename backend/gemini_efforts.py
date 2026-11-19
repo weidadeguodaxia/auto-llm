@@ -2,12 +2,14 @@
 
 # Gemini 4 effort slugs listed by Google Antigravity's `agy models` example:
 # https://antigravity.google/docs/cli/headless/#select-a-model-effort-or-agent
-# Native API thinking levels alone do not establish that a slug exists.
+# Include gateway-specific variants observed in /models. A tiered wire ID is
+# distinct from plain Hydrogen; the catalog, not this table, grants a level.
 _GEMINI_EFFORT_SUFFIXES = {
     'gemini-4-hydrogen': ('low', 'medium', 'high', 'xhigh'),
+    'gemini-4-hydrogen-tiered': ('high', 'xhigh'),
     'gemini-4-neon': ('low', 'medium', 'high', 'xhigh'),
     'gemini-4-carbon': ('low', 'medium', 'high'),
-    'gemini-4-argon': ('medium', 'high'),
+    'gemini-4-argon': ('low', 'medium', 'high'),
 }
 
 

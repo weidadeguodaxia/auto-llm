@@ -522,6 +522,9 @@ test('多厂商参考价格按厂商与平台筛选且不修改费率', async t 
   await section.getByLabel('搜索模型').fill('gemini-4-hydrogen-medium');
   await section.getByText('gemini-4-hydrogen', { exact: true }).waitFor();
   assert.equal(await section.getByText('$7.5', { exact: true }).count(), 1);
+  await section.getByLabel('搜索模型').fill('gemini-4-hydrogen-tiered-xhigh');
+  await section.getByText('gemini-4-hydrogen', { exact: true }).waitFor();
+  await section.getByText(/不代表 tiered 型号的实际费率/).waitFor();
   await section.getByLabel('搜索模型').fill('');
   assert.equal(await section.getByText('$0', { exact: true }).count(), 1);
   assert.equal(await section.getByText('—', { exact: true }).count(), 4);
@@ -600,10 +603,10 @@ test('模型名单从上游批量添加，按费率参考匹配厂商且不自�
 test('批量模型合并已知思考等级，仅保存实际上游等级且不覆盖已有映射', async t => {
   const existing = { id: 'existing', name: 'gemini-4-carbon', provider_type: 'openai', upstream: 'gemini-4-carbon', upstream_efforts: ['high'], enabled: true, description: '保留原配置' };
   const { page, handlers, btn, writes } = await setup(t, { credentials: true, modelConfig: true, initialModels: [existing] });
-  const ids = ['gemini-4-neon', 'gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-low', 'gemini-4-carbon-low', 'gemini-4-carbon-medium', 'gemini-4-argon', 'gemini-4-argon-high', 'gemini-4-hydrogen', 'gemini-4-carbon-xhigh', 'gemini-4-neon-low-preview', 'gemini-unknown-high', 'constructor-high', 'alpha'];
+  const ids = ['gemini-4-neon', 'gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-low', 'gemini-4-carbon-low', 'gemini-4-carbon-medium', 'gemini-4-argon', 'gemini-4-argon-high', 'gemini-4-argon-low', 'gemini-4-hydrogen-tiered-high', 'gemini-4-hydrogen-tiered-xhigh', 'gemini-4-hydrogen', 'gemini-4-carbon-xhigh', 'gemini-4-neon-low-preview', 'gemini-unknown-high', 'constructor-high', 'alpha'];
   handlers.set('GET /api/model-catalog', route => route.fulfill({ status: 503, json: { detail: 'offline' } }));
   handlers.set('POST /api/providers/provider-a/models', route => route.fulfill({ json: { data: ids.map(id => ({ id })) } }));
-  handlers.set('GET /api/quota/reference-prices', route => route.fulfill({ json: { providers: [] } }));
+  handlers.set('GET /api/quota/reference-prices', route => route.fulfill({ json: { providers: [{ id: 'google', name: 'Google', models: ['gemini-4-argon', 'gemini-4-hydrogen'].map(id => ({ id, canonical_model_id: 'google/' + id })) }] } }));
   handlers.set('PUT /api/config', route => route.fulfill({ json: route.request().postDataJSON() }));
   await page.getByRole('link', { name: '模型名单及映射', exact: true }).click();
   await btn('从上游批量添加').click();
@@ -615,6 +618,11 @@ test('批量模型合并已知思考等级，仅保存实际上游等级且不�
   assert.match(await neon.locator('..').innerText(), /high、low、medium、xhigh/);
   assert.equal(await neon.count(), 1);
   assert.equal(await dialog.getByRole('checkbox', { name: /^gemini-4-neon-low ·/ }).count(), 0);
+  for (const base of ['gemini-4-argon', 'gemini-4-hydrogen-tiered']) {
+    const option = dialog.getByRole('checkbox', { name: new RegExp(`^${base} · Google`) });
+    assert.equal(await option.count(), 1);
+    assert.equal(await option.isEnabled(), true);
+  }
   const carbon = dialog.getByRole('checkbox', { name: /^gemini-4-carbon ·/ });
   assert.equal(await carbon.isDisabled(), true);
   assert.match(await carbon.locator('..').innerText(), /编辑或删除后重建/);
@@ -629,7 +637,8 @@ test('批量模型合并已知思考等级，仅保存实际上游等级且不�
   assert.equal(get('gemini-4-neon').length, 1);
   assert.equal(get('gemini-4-neon')[0].upstream, 'gemini-4-neon');
   assert.deepEqual(get('gemini-4-neon')[0].upstream_efforts, ['high', 'low', 'medium', 'xhigh']);
-  assert.deepEqual(get('gemini-4-argon')[0].upstream_efforts, ['high']);
+  assert.deepEqual(get('gemini-4-argon')[0].upstream_efforts, ['high', 'low']);
+  assert.deepEqual(get('gemini-4-hydrogen-tiered')[0].upstream_efforts, ['high', 'xhigh']);
   for (const id of ['gemini-4-hydrogen', 'gemini-4-carbon-xhigh', 'gemini-4-neon-low-preview', 'gemini-unknown-high', 'constructor-high', 'alpha']) {
     assert.equal(get(id).length, 1);
     assert.equal(get(id)[0].upstream, id);

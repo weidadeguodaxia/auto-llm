@@ -29,7 +29,15 @@ class QuotaPriceTests(TestCase):
         estimate(row, doc)
         self.assertEqual(row['cost_usd'], 0.0035)
         self.assertEqual(catalog_name(doc, 'gemini-4-hydrogen-xl'), 'gemini-4-hydrogen-xl')
-        self.assertEqual(catalog_name(doc, 'gemini-4-argon-low'), 'gemini-4-argon-low')
+        doc['models']['gemini-4-argon'] = hydrogen
+        self.assertEqual(catalog_name(doc, 'gemini-4-argon-low'), 'gemini-4-argon')
+        tiered = 'gemini-4-hydrogen-tiered'
+        with self.assertRaises(QuotaPriceError):
+            model_rate(doc, tiered + '-high')  # ordinary Hydrogen is not a tiered settlement rate
+        doc['contract_rates'][tiered] = {**RATE, 'input': '7'}
+        doc['contract_rates'][tiered + '-xhigh'] = {**RATE, 'input': '11'}
+        self.assertEqual(model_rate(doc, tiered + '-high')['input'], '7')
+        self.assertEqual(model_rate(doc, tiered + '-xhigh')['input'], '11')
 
     def test_gemini_effort_contract_rate_overrides_inferred_base_rate(self):
         from backend.pricing import catalog_name
