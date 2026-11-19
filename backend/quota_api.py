@@ -149,6 +149,14 @@ def build_router(main):
                     'required_missing_models': sorted(required_missing), 'plans': store.plans(),
                     'keys': [{**store.status(k), 'key_name': v['name']} for k, v in rows.items()], 'rates': pricing.rates(usage)}
 
+    @router.get('/reference-prices')
+    def reference_prices():
+        from backend.reference_prices import catalog
+        try:
+            return catalog()
+        except (OSError, ValueError):
+            raise HTTPException(503, '参考价格目录不可用') from None
+
     @router.post('/enable')
     def enable(payload: Enable):
         if not payload.confirm:

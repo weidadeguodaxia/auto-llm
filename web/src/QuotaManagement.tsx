@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, ApiError } from "./types";
 import "./quota.css";
 import AccessDialog from "./AccessDialog";
+import ReferencePrices from "./ReferencePrices";
 
 type Period = "5h" | "7d";
 export type Plan = { id: string; name: string; limit_5h_usd: string | null; limit_7d_usd: string | null };
@@ -105,6 +106,7 @@ function QuotaWorkspace() {
         </tbody></table></div>
       </> : <>
         <OfficialPriceList prices={data.official_prices} onSync={() => void syncOfficialPrices()} />
+        <ReferencePrices />
         <h3>手动约定价（可选）</h3><p className="muted">仅用于未匹配官方价格的文本模型，不能代替生图分项报价。</p>
         <label>管理费率<select aria-label="管理费率" value={rate?.model ?? ""} onChange={e => setModel(e.target.value)}><option value="">新增模型费率</option>{data.rates.map(r => <option key={r.model}>{r.model}</option>)}</select></label>
         <RateEditor key={`${rate?.model}:${loadedRevision}`} rate={rate} rates={data.rates} write={write} />

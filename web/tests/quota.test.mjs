@@ -503,3 +503,25 @@ test('编辑凭证及服务商使用弹窗，取消不保存、显式保存保�
   await page.getByRole('dialog', { name: '添加服务商' }).getByLabel('服务商名称', { exact: true }).waitFor();
   assert.equal(writes.length, 1);
 });
+
+test('多厂商参考价格按厂商与平台筛选且不修改费率', async t => {
+  const { page, handlers, open, writes, reads } = await setup(t);
+  handlers.set('GET /api/quota/reference-prices', route => route.fulfill({ json: {
+    source: 'https://models.dev/api.json', collected_at: '2026-11-19T00:00:00Z', providers: [
+      { id: 'google', name: 'Google', models: [{ id: 'gemini-test', name: 'Gemini', canonical_model_id: null, cost: { input: 0.25, output: 0, cache_read: 0.025 } }] },
+      { id: 'openrouter', name: 'OpenRouter', models: [{ id: 'anthropic/claude-test', name: 'Claude', canonical_model_id: 'anthropic/claude-test', cost: { input: 3, output: 15 } }] },
+    ] } }));
+  await open(); await page.getByRole('button', { name: '模型费率', exact: true }).click();
+  assert.equal(reads.includes('/api/quota/reference-prices'), false);
+  await page.getByText('查看多厂商参考价格（models.dev）').click();
+  const section = page.getByRole('region', { name: '多厂商参考价格' });
+  await section.getByText('gemini-test', { exact: true }).waitFor();
+  assert.equal(await section.getByText('$0', { exact: true }).count(), 1);
+  assert.equal(await section.getByText('—', { exact: true }).count(), 3);
+  await section.getByLabel('模型厂商').selectOption('Anthropic');
+  assert.equal(await section.getByText('gemini-test').count(), 0);
+  assert.equal(await section.getByText('anthropic/claude-test').count(), 1);
+  await section.getByLabel('报价平台').selectOption('google');
+  assert.equal(await section.getByText('匹配 0 条', { exact: false }).count(), 1);
+  assert.deepEqual(writes, []);
+});
