@@ -788,3 +788,29 @@ test('多服务商凭证独立保存模型对应关系与自动策略', async t 
   await d.getByLabel('Google 连接', {exact:true}).uncheck();
   assert.equal(await d.getByLabel('gemini · Google 连接').count(), 0);
 });
+
+test('空白名单不等于支持全部模型；按连接目录与 Gemini 实际等级显示组合', async t => {
+  const model = (id, upstream, efforts) => ({id, name:id, upstream, upstream_efforts:efforts, provider_type:'openai', enabled:true});
+  const { page, access, handlers, writes } = await setup(t, { credentials:true, modelConfig:true,
+    initialModels:[model('astra','gpt-astra'), model('neon','gemini-4-neon',['low','medium'])] });
+  access.providers[0].name = '郭毅';
+  access.providers.push({...access.providers[0], id:'jeq', name:'Jeq01'});
+  access.virtual_keys[0].provider_ids.push('jeq');
+  await page.reload();
+  let attempts=0;
+  handlers.set('POST /api/providers/provider-a/models', route => route.fulfill({json:{data:[{id:'gpt-astra'}]}}));
+  handlers.set('POST /api/providers/jeq/models', route => ++attempts===1 ? route.fulfill({status:503,json:{}}) : route.fulfill({json:{data:[{id:'gemini-4-neon-medium'}]}}));
+  await page.getByRole('row').filter({hasText:'开发凭证'}).getByRole('button',{name:'编辑',exact:true}).click();
+  const d=page.getByRole('dialog');
+  await d.getByLabel('astra · 郭毅',{exact:true}).waitFor();
+  assert.equal(await d.getByLabel('neon · 郭毅').count(),0);
+  await d.getByRole('button',{name:'重试读取目录'}).waitFor();
+  assert.equal(await d.getByLabel('neon · Jeq01').count(),0);
+  await d.getByRole('button',{name:'重试读取目录'}).click();
+  await d.getByLabel('neon · Jeq01',{exact:true}).check();
+  assert.equal(await d.getByLabel('astra · Jeq01').count(),0);
+  handlers.set('PUT /api/virtual-keys/key-a', route=>route.fulfill({json:{}}));
+  await d.getByRole('button',{name:'保存',exact:true}).click();
+  await page.getByRole('status').filter({hasText:'虚拟 Key 权限已更新'}).waitFor();
+  assert.deepEqual(writes.at(-1).body.model_bindings,{neon:['jeq']});
+});

@@ -16,13 +16,16 @@ function toggle(values: string[], value: string) { return values.includes(value)
 function providerVisible(provider: Provider, model: Model) {
   return provider.type === model.provider_type && !!model.upstream && provider.enabled && provider.api_key_configured;
 }
-export function providerAllows(provider: Provider, model: Model) {
-  if (!providerVisible(provider, model)) return false;
-  if (!provider.model_whitelist.length) return true;
+function listsModel(ids: readonly string[], model: Model) {
   return model.upstream_efforts?.length
-    ? model.upstream_efforts.some(effort => provider.model_whitelist.includes(`${model.upstream}-${effort}`))
-    : provider.model_whitelist.includes(model.upstream!);
+    ? model.upstream_efforts.some(effort => ids.includes(`${model.upstream}-${effort}`))
+    : ids.includes(model.upstream!);
 }
+
+export function providerAllows(provider: Provider, model: Model) {
+  return providerVisible(provider, model) && (!provider.model_whitelist.length || listsModel(provider.model_whitelist, model));
+}
+type Discovery = { status: "loading" | "error" } | { status: "ready"; ids: string[] };
 
 function KeyGuide({ item, data, config, os, setOs, close }: { item: VirtualKey; data: AccessSnapshot; config: Config; os: "macOS" | "Windows" | "Linux"; setOs: (os: "macOS" | "Windows" | "Linux") => void; close: () => void }) {
   const [value, setValue] = useState("");
@@ -75,6 +78,9 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
   const [selected, setSelected] = useState<string | null>(null);
   const [providerDraft, setProviderDraft] = useState<ProviderDraft>(newProvider);
   const [keyDraft, setKeyDraft] = useState<KeyDraft>(newKey);
+  // This evidence belongs to one permission dialog, never to the public catalog or another Key.
+  const [discoveries, setDiscoveries] = useState<Record<string, Discovery>>({});
+  const catalogSession = useRef(0);
   const [catalog, setCatalog] = useState<string[]>([]);
   const [catalogBusy, setCatalogBusy] = useState(false);
   const [catalogError, setCatalogError] = useState("");
@@ -251,17 +257,39 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
     setSelected(item?.id ?? "new"); setSecret(""); setError(""); setMessage(""); setCatalogError(""); setCatalog([]); setManualModel("");
     setProviderDraft(item ? { name: item.name, type: item.type, base_url: item.base_url, api_key: "", model_whitelist: [...item.model_whitelist], enabled: item.enabled, clear_api_key: false } : newProvider());
   }
+  function discover(p: Provider) {
+    if (p.model_whitelist.length || !p.enabled || !p.api_key_configured ||
+        !config.models.some(m => m.enabled && m.id !== "auto" && providerVisible(p, m))) return;
+    const session = catalogSession.current;
+    const put = (value: Discovery) => {
+      if (session === catalogSession.current) setDiscoveries(prev => ({...prev, [p.id]: value}));
+    };
+    put({status: "loading"});
+    void api<{data: {id: string}[]}>(`/api/providers/${encodeURIComponent(p.id)}/models`, {})
+      .then(response => put({status: "ready", ids: response.data.map(m => m.id)}))
+      .catch(() => put({status: "error"}));
+  }
   function startKey(item?: VirtualKey) {
+    catalogSession.current++;
+    setDiscoveries({});
+    data.providers.filter(p => item?.provider_ids.includes(p.id)).forEach(discover);
     setSelected(item?.id ?? "new"); setSecret(""); setCopied(false); setError(""); setMessage("");
     setKeyDraft(item ? { name: item.name, provider_ids: [...item.provider_ids], model_ids: [...item.model_ids], model_bindings: item.model_bindings ?? {}, auto_enabled: item.auto_enabled, policy_id: item.policy_id, enabled: item.enabled } : newKey());
   }
   const selectedPolicy = config.policies.find((item) => item.id === keyDraft.policy_id);
   const selectedModels = config.models.filter(m => selectedPolicy?.allowed_models.includes(m.id));
   const selectedProviders = keyDraft.provider_ids.flatMap(id => data.providers.filter(p => p.id === id));
-  const eligible = (model: Model) => selectedProviders.filter(p => model.enabled && providerAllows(p, model));
+  function offered(p: Provider, model: Model) {
+    const catalog = discoveries[p.id];
+    return model.enabled && providerVisible(p, model) && (p.model_whitelist.length
+      ? listsModel(p.model_whitelist, model) : catalog?.status === "ready" && listsModel(catalog.ids, model));
+  }
+  const eligible = (model: Model) => selectedProviders.filter(p => offered(p, model));
   const checkedProviders = (model: Model) => keyDraft.model_bindings[model.id] ??
     (keyDraft.model_ids.includes(model.id) ? eligible(model).map(p => p.id) : []);
-  const reachable = (model: Model) => eligible(model).some(p => !keyDraft.model_bindings[model.id] || checkedProviders(model).includes(p.id));
+  // Policy validity and the preview mirror server authorization; discovery only controls new pair choices.
+  const reachable = (model: Model) => model.enabled && selectedProviders.some(p => providerAllows(p, model) &&
+    (!keyDraft.model_bindings[model.id] || keyDraft.model_bindings[model.id].includes(p.id)));
   const invalidCandidates = keyDraft.auto_enabled ? selectedModels.filter(m => !reachable(m)) : [];
   const policyIncomplete = keyDraft.auto_enabled && !!selectedPolicy && selectedModels.length !== selectedPolicy.allowed_models.length;
   const previewModels = config.models.filter(m => (keyDraft.auto_enabled && selectedModels.includes(m) && reachable(m)) ||
@@ -274,6 +302,8 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
     setKeyDraft({...keyDraft, model_ids: keyDraft.model_ids.filter(id => id !== model.id), model_bindings});
   }
   function toggleProvider(id: string) {
+    const p = data.providers.find(p => p.id === id);
+    if (p && !keyDraft.provider_ids.includes(id) && !discoveries[id]) discover(p);
     const provider_ids = toggle(keyDraft.provider_ids, id);
     const model_bindings = Object.fromEntries(Object.entries(keyDraft.model_bindings)
       .map(([mid, providers]): [string, string[]] => [mid, providers.filter(p => provider_ids.includes(p))])
@@ -337,6 +367,7 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
   }
   function closeEditor() {
     if (busy || catalogBusy) return;
+    catalogSession.current++;
     setSelected(null); setSecret(""); setCopied(false); if (!conflict) setError("");
     setProviderDraft(newProvider()); setKeyDraft(newKey()); setCatalog([]); setCatalogError("");
   }
@@ -425,11 +456,19 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
           </fieldset>}
           <fieldset className="access-choice"><legend>显示在模型列表中的模型</legend>
             <p className="muted">勾选模型及其服务商。客户端只显示模型名；同一模型勾选多家时，按本 Key 的服务商顺序选择。此处不会增加自动优选的策略候选。</p>
+            {selectedProviders.map(p => {
+              const result = discoveries[p.id];
+              if (!result) return null;
+              if (result.status === "loading") return <p className="muted" role="status" key={p.id}>正在读取「{p.name}」的上游目录…</p>;
+              if (result.status === "error") return <p role="status" key={p.id}>未能读取「{p.name}」的目录，暂不提供新绑定。 <button type="button" onClick={() => discover(p)}>重试读取目录</button></p>;
+              if (result.status === "ready" && !config.models.some(m => m.id !== "auto" && offered(p, m))) return <p className="muted" key={p.id}>「{p.name}」的目录没有匹配当前映射的模型。</p>;
+              return null;
+            })}
             <div className="access-checkbox-list">{config.models.filter(m => m.id !== "auto").flatMap(m => selectedProviders.filter(p =>
-              (m.enabled && providerAllows(p, m)) || keyDraft.model_bindings[m.id]?.includes(p.id)).map(p =>
+              offered(p, m) || keyDraft.model_bindings[m.id]?.includes(p.id)).map(p =>
               <label key={`${m.id}:${p.id}`}><input type="checkbox" checked={checkedProviders(m).includes(p.id)} onChange={() => togglePair(m, p.id)} />
-                {modelLabel(m)} · {p.name}{!m.enabled || !providerAllows(p, m) ? "（已不可用）" : ""}</label>))}
-              {config.models.filter(m => keyDraft.model_ids.includes(m.id) && !eligible(m).length).map(m => <label key={m.id}><input type="checkbox" checked onChange={() => setKeyDraft({...keyDraft, model_ids: keyDraft.model_ids.filter(id => id !== m.id)})} />{modelLabel(m)}（旧目录项，无可用连接）</label>)}
+                {modelLabel(m)} · {p.name}{!offered(p, m) ? "（已有绑定，未确认可用）" : ""}</label>))}
+              {config.models.filter(m => keyDraft.model_ids.includes(m.id) && !eligible(m).length).map(m => <label key={m.id}><input type="checkbox" checked onChange={() => setKeyDraft({...keyDraft, model_ids: keyDraft.model_ids.filter(id => id !== m.id)})} />{modelLabel(m)}（旧目录项，未匹配已知目录）</label>)}
             </div>{!selectedProviders.length && <p className="muted">请先选择服务商。</p>}
           </fieldset>
           {(invalidCandidates.length > 0 || policyIncomplete) && <p className="error" role="alert">策略候选未全部包含在已选服务商的可用模型中，无法保存。</p>}
