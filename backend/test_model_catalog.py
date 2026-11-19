@@ -170,6 +170,80 @@ class CatalogApiTests(AccessApiFixture):
         self.assertNotIn("synthetic-provider-alpha-secret", response.text)
         self.assertEqual(self.calls, [])
 
+    async def test_gemini_effort_variants_are_grouped_and_round_trip_to_upstream(self):
+        for effort in ("low", "medium", "high"):
+            self.config.models.append(main.DemoModel(
+                id=f"gemini-{effort}", name=f"gemini-4-hydrogen-{effort}",
+                upstream=f"gemini-4-hydrogen-{effort}", description="fixture",
+            ))
+        key = await self.make_key(providers=["beta"], models=["gemini-low", "gemini-medium"])
+        data = (await self.models(key["api_key"])).json()
+        self.assertEqual([entry["id"] for entry in data["data"]], ["gemini-4-hydrogen"])
+        self.assertEqual([entry["slug"] for entry in data["models"]], ["gemini-4-hydrogen"])
+        for entry in (data["data"][0], data["models"][0]):
+            self.assertEqual([level["effort"] for level in entry["supported_reasoning_levels"]], ["low", "medium"])
+            self.assertEqual(entry["default_reasoning_level"], "medium")
+        for effort in ("low", "medium"):
+            body = {"model": "gemini-4-hydrogen", "input": "fixture",
+                    "reasoning": {"effort": effort, "summary": "auto"}}
+            result = await self.post(key["api_key"], body)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()["model"], "gemini-4-hydrogen")
+            sent = json.loads(self.calls[-1].content)
+            self.assertEqual(sent, {**body, "model": f"gemini-4-hydrogen-{effort}", "reasoning": {"summary": "auto"}})
+        result = await self.post(key["api_key"], {"model": "gemini-4-hydrogen", "input": "fixture"})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(json.loads(self.calls[-1].content)["model"], "gemini-4-hydrogen-medium")
+        count = len(self.calls)
+        result = await self.post(key["api_key"], {"model": "gemini-4-hydrogen", "input": "fixture",
+                                                  "reasoning": {"effort": "none"}})
+        self.assertEqual(result.status_code, 400, result.text)
+        self.assertEqual(len(self.calls), count)
+        # A hidden model can still be requested directly when the provider permits it.
+        hidden = await self.post(key["api_key"], {"model": "gemini-4-hydrogen", "input": "fixture", "reasoning": {"effort": "high"}})
+        self.assertEqual(hidden.status_code, 200, hidden.text)
+        self.assertEqual(json.loads(self.calls[-1].content)["model"], "gemini-4-hydrogen-high")
+        # Existing suffix-based clients remain compatible.
+        result = await self.post(key["api_key"], {"model": "gemini-4-hydrogen-low", "input": "fixture"})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(json.loads(self.calls[-1].content)["model"], "gemini-4-hydrogen-low")
+        stream = await self.post(key["api_key"], {"model": "gemini-4-hydrogen", "input": "fixture",
+                                                   "stream": True, "reasoning": {"effort": "low"}})
+        self.assertEqual(stream.status_code, 200, stream.text)
+        self.assertEqual(json.loads(self.calls[-1].content)["model"], "gemini-4-hydrogen-low")
+        self.assertIn('"model":"gemini-4-hydrogen"', stream.text.replace(" ", ""))
+
+    async def test_gemini_group_never_advertises_disallowed_provider_variant(self):
+        for effort, upstream in (("low", "up-a-sol"), ("medium", "gemini-4-hydrogen-medium")):
+            self.config.models.append(main.DemoModel(
+                id=f"gemini-{effort}", name=f"gemini-4-hydrogen-{effort}",
+                upstream=upstream, description="fixture",
+            ))
+        key = await self.make_key(providers=["alpha"], models=["gemini-low", "gemini-medium"])
+        data = (await self.models(key["api_key"])).json()
+        self.assertEqual({entry["id"] for entry in data["data"]},
+                         {"gemini-4-hydrogen-low"})
+        result = await self.post(key["api_key"], {"model": "gemini-4-hydrogen", "input": "fixture",
+                                                  "reasoning": {"effort": "medium"}})
+        self.assertEqual(result.status_code, 403)
+        self.assertEqual(self.calls, [])
+
+    async def test_gemini_base_name_collision_does_not_shadow_existing_mapping(self):
+        self.config.models.extend([
+            main.DemoModel(id="gemini-low", name="gemini-4-hydrogen-low",
+                           upstream="gemini-4-hydrogen-low", description="fixture"),
+            main.DemoModel(id="base-model", name="gemini-4-hydrogen",
+                           upstream="different-explicit-upstream", description="fixture"),
+        ])
+        key = await self.make_key(providers=["beta"], models=["gemini-low", "base-model"])
+        rows = (await self.models(key["api_key"])).json()["data"]
+        self.assertEqual({entry["id"] for entry in rows},
+                         {"gemini-4-hydrogen-low", "gemini-4-hydrogen"})
+        result = await self.post(key["api_key"], {"model": "gemini-4-hydrogen", "input": "fixture",
+                                                  "reasoning": {"effort": "low"}})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(json.loads(self.calls[-1].content)["model"], "different-explicit-upstream")
+
     async def test_client_version_does_not_change_catalog_identity_visibility_or_efforts(self):
         key = await self.make_key(auto=True, policy="policy-alpha")
         baseline = (await self.models(key["api_key"])).json()

@@ -10,6 +10,7 @@ import uuid
 
 import httpx
 
+from backend.gemini_efforts import gemini_effort_base
 from backend.tls import system_ssl_context
 
 PRICING_URL = "https://developers.openai.com/api/docs/pricing"
@@ -300,24 +301,6 @@ async def fetch_prices(*, transport=None, require_full_page=False):
                                     min(256 * 1024, MAX_PRICE_BYTES - len(data)))
             parser.flagship_long = _component_standard(component)
     return _document(parser)
-
-
-# Gemini 4 effort slugs listed by Google Antigravity's `agy models` example:
-# https://antigravity.google/docs/cli/headless/#select-a-model-effort-or-agent
-# Native API thinking levels alone do not establish that a slug exists.
-_GEMINI_EFFORT_SUFFIXES = {
-    'gemini-4-hydrogen': ('low', 'medium', 'high', 'xhigh'),
-    'gemini-4-neon': ('low', 'medium', 'high', 'xhigh'),
-    'gemini-4-carbon': ('low', 'medium', 'high'),
-    'gemini-4-argon': ('medium', 'high'),
-}
-
-
-def gemini_effort_base(model):
-    base, separator, effort = model.rpartition('-')
-    if separator and effort in _GEMINI_EFFORT_SUFFIXES.get(base, ()):
-        return base
-    return None
 
 
 def catalog_name(document, model):

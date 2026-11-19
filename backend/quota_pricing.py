@@ -6,7 +6,8 @@ from decimal import Decimal, InvalidOperation
 import json
 
 from backend.vision_inputs import media_types, uses_vision_input_rate
-from backend.pricing import catalog_name, gemini_effort_base
+from backend.gemini_efforts import gemini_effort_base
+from backend.pricing import catalog_name
 from backend.sqlite_writer import open_database
 
 

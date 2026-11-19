@@ -18,7 +18,7 @@ import httpx
 from fastapi import HTTPException
 
 from backend.tls import system_ssl_context
-from backend.access_runtime import public_model_id
+from backend.access_runtime import effort_default, public_model_id
 
 CATALOG_URL = "https://raw.githubusercontent.com/openai/codex/main/codex-rs/models-manager/models.json"
 DOCS_ROOT = "https://developers.openai.com/api/docs/models/"
@@ -164,16 +164,24 @@ class ModelCatalog:
             default = "medium" if "medium" in efforts else next(iter(efforts), None)
         return {"supported_reasoning_levels": deepcopy(levels), "default_reasoning_level": default}
 
-    def enrich(self, catalog: dict, targets: dict) -> dict:
+    def enrich(self, catalog: dict, targets: dict, groups: dict | None = None) -> dict:
         """Both OpenAI's data wrapper and Codex's models wrapper, with identical grants."""
         models = []
         by_mapping = {public_model_id(target.model): target for target in targets.values()}
         for entry in catalog["data"]:
-            upstreams = ([by_mapping[entry["id"]].model.upstream] if entry["id"] in by_mapping else
-                         [target.model.upstream for target in by_mapping.values()])
-            metadata = self.reasoning_metadata(upstreams)
+            group = (groups or {}).get(entry["id"])
+            if group:
+                upstreams = [target.model.upstream for target in group.values()]
+                efforts = [effort for effort in EFFORTS if effort in group]
+                metadata = {"supported_reasoning_levels": [{"effort": e, "description": e} for e in efforts],
+                            "default_reasoning_level": effort_default(group)}
+            else:
+                target = by_mapping.get(entry["id"])
+                upstreams = [target.model.upstream] if target else [t.model.upstream for t in by_mapping.values()]
+                efforts = self.common_api_efforts(upstreams)
+                metadata = self.reasoning_metadata(upstreams)
             entry.update(metadata)
-            entry["api_supported_reasoning_efforts"] = self.common_api_efforts(upstreams)
+            entry["api_supported_reasoning_efforts"] = efforts
             rows = [self.lookup(name) for name in upstreams]
             contexts = [row.get("context_window", 128000) if row else 128000 for row in rows]
             models.append({

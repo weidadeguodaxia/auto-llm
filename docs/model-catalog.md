@@ -4,6 +4,12 @@ managed 模式的 `GET /v1/models` 同时返回 OpenAI 兼容的 `data` 和 Code
 
 对外每个映射只展示一次：`data.id` / `models.slug` 和 `display_name` 均为客户端模型名，`owned_by` 统一为 `auto-llm`。不返回内部服务商 ID、名称、地址或服务商前缀；`client_version` 查询参数不会改变这条边界。管理接口仍可向受信管理员展示内部连接。自动优选仍提供候选共同思考等级，普通模型按其真实上游模型查询能力。
 
+## 上游以 Gemini 型号后缀表示思考等级
+
+例如，已导入且可用的 `gemini-4-hydrogen-medium` 和 `gemini-4-hydrogen-high` 会在客户端目录中合并为一个 `gemini-4-hydrogen`，并列出 `medium`、`high` 两档。客户端以基础名和 `reasoning.effort` 提交；代理按实际配置选择带后缀的上游型号，只消费 `effort`，保留 `reasoning.summary` 和其他字段。未指定等级时优先使用目录中的 `medium`，否则采用目录中可用的最低档；工具续轮沿用首轮型号及连接。
+
+该转换仅适用于有明确记录的 Gemini 后缀，且要求客户端名称与上游名称相同。已有同名基础映射（含内部 ID）优先，不会被隐式分组覆盖。旧的完整后缀名仍可请求；目录勾选仅控制展示，实际出站仍检查具体后缀型号的服务商白名单。
+
 ## 官方来源与更新
 
 - Codex 等级及客户端默认值：[OpenAI Codex models.json](https://raw.githubusercontent.com/openai/codex/main/codex-rs/models-manager/models.json)。

@@ -19,12 +19,20 @@ from scripts.codex_catalog_diagnostics import summarize
 
 @unittest.skipUnless(os.environ.get("AUTO_LLM_TEST_CODEX_BIN"), "Set AUTO_LLM_TEST_CODEX_BIN for isolated Codex protocol tests")
 class CodexCatalogProtocolTests(AccessApiFixture):
-    async def check_catalog(self, *, local_file):
+    async def check_catalog(self, *, local_file, grouped=False):
         executable = shutil.which(os.environ["AUTO_LLM_TEST_CODEX_BIN"])
         self.assertIsNotNone(executable, "Configured Codex executable was not found")
         catalog = ModelCatalog(self.directory / "catalog-cache.json")
         self.stack.enter_context(patch.object(main, "_model_catalog", return_value=catalog))
-        key = await self.make_key(auto=True, policy="policy-alpha")
+        if grouped:
+            ids = []
+            for level in ("medium", "high"):
+                name = f"gemini-4-hydrogen-{level}"
+                self.config.models.append(main.DemoModel(id=name, upstream=name, description="fixture"))
+                ids.append(name)
+            key = await self.make_key(providers=["beta"], models=ids)
+        else:
+            key = await self.make_key(auto=True, policy="policy-alpha")
         # Known metadata makes effort round trips testable; credentials remain synthetic.
         for model in self.config.models:
             if model.id in {"sol-a", "luna-a"}:
@@ -32,6 +40,9 @@ class CodexCatalogProtocolTests(AccessApiFixture):
         response = await self.models(key["api_key"])
         self.assertEqual(response.status_code, 200)
         document = response.json()
+        if grouped:
+            self.assertEqual([m["slug"] for m in document["models"]], ["gemini-4-hydrogen"])
+            self.assertEqual(document["data"][0]["api_supported_reasoning_efforts"], ["medium", "high"])
         encoded = json.dumps(document).encode()
         requests = []
 
@@ -138,6 +149,9 @@ class CodexCatalogProtocolTests(AccessApiFixture):
 
     async def test_url_catalog_round_trip(self):
         await self.check_catalog(local_file=False)
+
+    async def test_grouped_effort_url_catalog_round_trip(self):
+        await self.check_catalog(local_file=False, grouped=True)
 
     async def test_local_file_catalog_round_trip(self):
         await self.check_catalog(local_file=True)

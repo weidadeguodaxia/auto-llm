@@ -67,6 +67,27 @@ class AutomaticContinuationTests(AccessApiFixture):
     async def send_auto(self, inputs, **extra):
         return await self.post(self.token, {'model': '自动优选', 'input': inputs, **extra})
 
+    async def test_grouped_direct_continuation_keeps_effort_and_connection(self):
+        await self.setup_auto()
+        base = "gemini-4-hydrogen"
+        for level in ("medium", "high"):
+            self.config.models.append(main.DemoModel(id=f"fixture-{level}", name=f"{base}-{level}",
+                                      upstream=f"{base}-{level}", description="fixture"))
+        args = {"providers": ["beta"], "models": ["fixture-medium", "fixture-high"]}
+        key = (await self.make_key(**args))["api_key"]
+        other = (await self.make_key(**args))["api_key"]
+        continuation = {"model": base, "input": self.first + self.output}
+        with patch.object(self.proxy, 'transport', httpx.MockTransport(self.tool_upstream)):
+            first = await self.post(key, {"model": base, "input": self.first, "stream": True, "reasoning": {"effort": "high"}})
+            self.assertIn('response.completed', first.text)
+            resumed = await self.post(key, continuation)
+            self.assertEqual(resumed.status_code, 200, resumed.text)
+            changed = await self.post(key, {**continuation, "reasoning": {"effort": "medium"}})
+            self.assertEqual(changed.status_code, 409)
+            self.assertEqual((await self.post(other, continuation)).status_code, 409)
+        self.assertEqual([json.loads(r.content)["model"] for r in self.calls], [base + "-high"] * 2)
+        self.assertTrue(all(r.url.host == "beta.example.test" for r in self.calls))
+
     async def test_stream_and_nonstream_repeated_tools_keep_original_route_without_reclassification(self):
         await self.setup_auto()
         with patch.object(self.proxy, 'transport', httpx.MockTransport(self.tool_upstream)):

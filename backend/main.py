@@ -37,7 +37,7 @@ from backend.classifier_store import ClassifierConnectionStore, ClassifierStoreE
 from backend.access_store import AccessStore, AccessStoreError
 from backend.key_vault import KeyVault
 from backend.access_runtime import AUTOMATIC_MODEL, catalog as virtual_catalog
-from backend.access_runtime import permitted_targets, public_model_id, resolve_direct_target, validate_references
+from backend.access_runtime import effort_default, effort_families, effort_groups, permitted_targets, public_model_id, resolve_direct_target, validate_references
 from backend.usage import UsageStore, UsageMiddleware, clean
 from backend.quota import QuotaStore
 from backend.quota_runtime import RequestQuota
@@ -1177,8 +1177,10 @@ async def list_models(request: Request, policy: str | None = None) -> dict[str, 
         config, _, snapshot, key = _virtual_context(request)
         if policy is not None and (not key["auto_enabled"] or policy != key["policy_id"]):
             raise HTTPException(403, "虚拟 Key 未授权此路由策略")
-        return _model_catalog().enrich(virtual_catalog(config, snapshot, key),
-                                      permitted_targets(config, snapshot, key))
+        targets = permitted_targets(config, snapshot, key)
+        families = effort_families(config)
+        groups = effort_groups(families, targets)
+        return _model_catalog().enrich(virtual_catalog(config, key, targets, groups, families), targets, groups)
     SECURITY.proxy_context(request)
     config, _ = _config_snapshot()
     selected = resolve_policy(config, policy)
@@ -1342,6 +1344,47 @@ def _managed_task(payload: ResponsesRequest) -> str:
     return result
 
 
+async def _resolve_effort_request(payload, request, config, snapshot, key, family, targets):
+    """Translate a published base + effort to its configured mapping; pin tool calls."""
+    reasoning = (payload.model_extra or {}).get("reasoning")
+    if reasoning is not None and not isinstance(reasoning, dict):
+        raise HTTPException(422, "reasoning 必须为对象")
+    effort = (reasoning or {}).get("effort")
+    # Directory checkboxes control discovery, not direct-request authorization.
+    usable = {level: target for level, model in family.items()
+              if (target := resolve_direct_target(config, snapshot, key, model.id)) is not None}
+    if not usable:
+        raise HTTPException(403, "当前服务商未授权此模型的任何思考等级")
+    scope = digest(["effort-group", payload.model, key["id"], key["key_digest"], request.headers.get("session_id", "")])
+    task, outputs = turn_context(payload.input)
+    binding = await CONTINUATIONS.aresolve(scope, task, outputs) if outputs else None
+    if binding:
+        original = next((level for level, model in family.items() if model.id == binding.mapping_id), None)
+        if original not in usable:
+            raise HTTPException(403, "工具续轮原模型已不可用")
+        if effort is not None and effort != original:
+            raise HTTPException(409, "工具续轮不能更换思考等级")
+        requested_target = resolve_direct_target(config, snapshot, key, f"{binding.provider_id}--{binding.mapping_id}")
+        if (requested_target is None or requested_target.provider["id"] != binding.provider_id or
+                requested_target.mapping_id != binding.mapping_id):
+            raise HTTPException(403, "工具续轮原服务商不在当前授权范围内")
+        if (requested_target.upstream_model != binding.upstream or
+                connection_digest(requested_target.provider) != binding.connection):
+            raise HTTPException(409, "工具续轮原连接已变化，请重新开始任务")
+    else:
+        if effort is None:
+            visible = effort_groups({payload.model: family}, targets).get(payload.model)
+            effort = effort_default(visible or usable)
+        if not isinstance(effort, str) or effort not in family:
+            raise UnsupportedEffort(list(usable))
+        if effort not in usable:
+            raise HTTPException(403, "当前服务商未授权此思考等级")
+        requested_target = usable[effort]
+        binding = RouteBinding(task, scope, requested_target.provider["id"], requested_target.mapping_id,
+                               requested_target.upstream_model, connection_digest(requested_target.provider))
+    return requested_target, RouteCapture(CONTINUATIONS, scope, binding)
+
+
 async def _managed_response(payload: ResponsesRequest, request: Request, context: tuple,
                             observation: RouteObservation | None = None) -> Response:
     config, revision, snapshot, key = context
@@ -1375,7 +1418,12 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
         policy = resolve_policy(config, key["policy_id"])
         if not set(policy.allowed_models) <= models.keys():
             raise HTTPException(403, "策略候选中存在不可用或未授权模型，请检查服务商与白名单")
-    requested_target = None if automatic else resolve_direct_target(config, snapshot, key, payload.model)
+    family = effort_families(config).get(payload.model) if not automatic else None
+    route_capture = None
+    if family:
+        requested_target, route_capture = await _resolve_effort_request(payload, request, config, snapshot, key, family, targets)
+    else:
+        requested_target = None if automatic else resolve_direct_target(config, snapshot, key, payload.model)
     if not automatic and requested_target is None:
         raise HTTPException(403, "服务商白名单不允许此模型，或虚拟 Key 未授权对应服务商")
     if observation is not None:
@@ -1392,7 +1440,6 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
     allowed = {target.model.id for target in targets.values()}
     if automatic and not allowed:
         raise HTTPException(403, "请求模型不在本次允许范围内")
-    route_capture = None
     if automatic:
         task_digest, outputs = turn_context(payload.input)
         scope = digest([key["id"], key["key_digest"], request.headers.get("session_id", "")])
@@ -1445,6 +1492,11 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
                                   mapping_id=target.id if target is not None else requested_target.mapping_id)
     body = payload.model_dump(exclude_unset=True, exclude={"policy", "allowed_models"})
     body["model"] = route["upstream_model"]
+    if family and isinstance(body.get("reasoning"), dict) and "effort" in body["reasoning"]:
+        # This gateway encodes effort in the model ID. Preserve all other reasoning fields.
+        body["reasoning"].pop("effort")
+        if not body["reasoning"]:
+            del body["reasoning"]
     _model_catalog().validate_effort(body, [body["model"]])
     tools = body.get("tools")
     if isinstance(tools, list):

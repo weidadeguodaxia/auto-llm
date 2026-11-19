@@ -6,6 +6,8 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from backend.gemini_efforts import gemini_effort_base
+
 AUTOMATIC_MODEL = "自动优选"
 
 
@@ -60,6 +62,33 @@ def permitted_targets(config, snapshot: dict, key: dict) -> dict[str, ModelTarge
 
 def permitted_models(config, snapshot: dict, key: dict) -> dict:
     return {target.model.id: target.model for target in permitted_targets(config, snapshot, key).values()}
+
+
+def effort_families(config) -> dict:
+    """A real public mapping (or historical ID) always wins over a derived name."""
+    occupied = {value for model in config.models for value in (model.id, public_model_id(model))}
+    families = {}
+    for model in config.models:
+        name = public_model_id(model)
+        base = gemini_effort_base(name)
+        if base and base not in occupied and model.upstream == name:
+            families.setdefault(base, {})[name[len(base) + 1:]] = model
+    return families
+
+
+def effort_groups(families, targets) -> dict:
+    """Project configured variants onto this key's visible and usable connections."""
+    by_id = {model.id: (base, effort) for base, levels in families.items() for effort, model in levels.items()}
+    groups = {}
+    for target in targets.values():
+        if target.model.id in by_id and provider_allows(target.model, target.provider):
+            base, effort = by_id[target.model.id]
+            groups.setdefault(base, {}).setdefault(effort, target)
+    return groups
+
+
+def effort_default(group) -> str:
+    return next(effort for effort in ("medium", "low", "high", "xhigh") if effort in group)
 
 
 def resolve_direct_target(config, snapshot: dict, key: dict, requested_model: str) -> DirectTarget | None:
@@ -142,8 +171,8 @@ def validate_references(config, snapshot: dict) -> None:
                 raise HTTPException(422, "目录模型须有已选的同类型服务商；自动策略候选还须符合服务商白名单")
 
 
-def catalog(config, snapshot: dict, key: dict) -> dict:
-    targets = permitted_targets(config, snapshot, key)
+def catalog(config, key, targets, groups, families) -> dict:
+    grouped = {model.id: base for base, levels in families.items() for model in levels.values()}
     available = {target.model.id for target in targets.values()}
     entries = []
     if key["auto_enabled"]:
@@ -155,10 +184,13 @@ def catalog(config, snapshot: dict, key: dict) -> dict:
     seen = set()
     for target in targets.values():
         model = target.model
-        if model.id in seen:
+        base = grouped.get(model.id)
+        if base and base not in groups:
             continue
-        seen.add(model.id)
-        name = public_model_id(model)
+        name = base or public_model_id(model)
+        if name in seen:
+            continue
+        seen.add(name)
         entries.append({"id": name, "object": "model", "owned_by": "auto-llm",
                         "display_name": name})
     return {"object": "list", "data": entries}

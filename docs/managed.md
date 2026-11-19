@@ -102,7 +102,7 @@ npm run build --prefix web
 
 直接传入上游模型名时，按虚拟 Key 中服务商的保存顺序，选择首个已启用、配置 Key 且白名单允许该名称的服务商；出站后不切换或重放。客户端传入的任意模型名不写入运行记录，避免将敏感内容误存为模型元数据；已配置映射仍可记录安全的映射标识。
 
-业务出站只使用选中服务商的地址和 Key，不发送客户端虚拟 Key、不使用 Jev/Luna 凭据。JSON 保留工具、图片、reasoning（包括 `reasoning.effort`）及其他业务字段，仅替换上游 `model` 并移除本服务 `policy`、`allowed_models` 扩展。模拟分类、故障注入等试验台字段不能用于正式业务请求。
+业务出站只使用选中服务商的地址和 Key，不发送客户端虚拟 Key、不使用 Jev/Luna 凭据。JSON 保留工具、图片、reasoning（包括 `reasoning.effort`）及其他业务字段，仅替换上游 `model` 并移除本服务 `policy`、`allowed_models` 扩展。对通过 Gemini 合并基础名发起的直接请求，`reasoning.effort` 由代理转换为上游已有的型号后缀，不重复转发此字段。模拟分类、故障注入等试验台字段不能用于正式业务请求。
 
 新 managed 路径不再使用 `AUTO_LLM_UPSTREAM_BASE_URL` / `AUTO_LLM_POLICY_UPSTREAMS` 作为业务目标来源；遗留配置不会自动转成服务商，也不会自动读取或迁移旧 Key。仍保留以下传输设置：
 
