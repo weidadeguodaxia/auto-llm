@@ -51,7 +51,7 @@ type View = "overview" | "rules" | "models" | "fallback" | "observability" | "pr
 const views = [
   { id: "rules", label: "策略管理", icon: GitBranch },
   { id: "providers", label: "上游服务商", icon: Server },
-  { id: "models", label: "模型映射", icon: Layers3 },
+  { id: "models", label: "模型名单及映射", icon: Layers3 },
   { id: "keys", label: "虚拟 API Key", icon: KeyRound },
   { id: "quota", label: "套餐额度", icon: Gauge },
   { id: "usage", label: "使用统计", icon: Activity },
@@ -878,7 +878,7 @@ function Settings({
   );
   const names = {
     rules: "策略管理",
-    models: "模型映射",
+    models: "模型名单及映射",
     fallback: "决策模型设置",
   };
   const subtitles = {

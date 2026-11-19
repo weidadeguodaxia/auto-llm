@@ -1709,3 +1709,9 @@ html:has(.usage-page), .usage-page, .usage-page * { scrollbar-color: #55545c #1b
 .key-filters input { width: 220px; }
 .key-filters > span { font-size: 12px; padding-bottom: 8px; }
 @media (max-width: 600px) { .key-filters label { flex: 1 1 160px; } .key-filters input, .key-filters select { width: 100%; } }
+.mapping-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.mapping-batch-fields { display: flex; align-items: end; gap: 12px; margin: 16px 0; }
+.mapping-batch-fields label { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 8px; font-size: 13px; }
+.mapping-batch-fields input, .mapping-batch-fields select { width: 100%; min-width: 0; }
+.mapping-batch-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: 13px; }
+.mapping-batch-list { border-top: 1px solid var(--line); padding-top: 12px; }

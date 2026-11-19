@@ -24,7 +24,7 @@ const key = { key_id: keyId, key_name: '甲', plan_id: null, effective_plan_id: 
 } };
 const initial = { plans: [plan], keys: [key, { ...key, key_id: 'key-b', key_name: '乙' }], rates: [], enabled: false, has_usable_rate: false,
   missing_models: ['candidate', 'unused'], required_missing_models: ['candidate'], official_prices: { synced_at: null, models: {} } };
-async function setup(t, { width = 1100, credentials = false, clock, mode = 'managed' } = {}) {
+async function setup(t, { width = 1100, credentials = false, clock, mode = 'managed', modelConfig = false } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 }, serviceWorkers: 'block' });
   page.setDefaultTimeout(4500);
   const errors = [], writes = [], reads = [], data = structuredClone(initial);
@@ -48,7 +48,7 @@ async function setup(t, { width = 1100, credentials = false, clock, mode = 'mana
     } else reads.push(path);
     if (handlers.has(req.method() + ' ' + path)) return handlers.get(req.method() + ' ' + path)(route);
     const fixtures = { '/api/auth/status': { mode, configured: true, authenticated: true, csrf_token: 'offline-csrf' },
-      '/api/config': { default_policy: '', policies: [], models: [] }, '/api/config/revisions': {}, '/api/decision-settings': {},
+      '/api/config': modelConfig ? { default_policy: 'test', policies: [{ id: 'test', name: '测试', allowed_models: [], tier_models: {}, upstream_overrides: {}, final_default: '', description: '' }], models: [], rubric: { version: '1', tiers: {} }, fallback: {} } : { default_policy: '', policies: [], models: [] }, '/api/config/revisions': {}, '/api/decision-settings': {},
       '/api/access': access, '/api/quota': data };
     if (req.method() === 'GET' && Object.hasOwn(fixtures, path)) return route.fulfill({ json: fixtures[path] });
     errors.push('unexpected API: ' + req.method() + ' ' + path); return route.fulfill({ status: 500, json: {} });
@@ -553,4 +553,37 @@ test('虚拟凭证按名称和生效套餐筛选，并按精确使用率降序�
   await page.setViewportSize({ width: 390, height: 800 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   assert.deepEqual(writes, []);
+});
+
+test('模型名单从上游批量添加，按费率参考匹配厂商且不自动保存', async t => {
+  const { page, handlers, btn, writes } = await setup(t, { credentials: true, modelConfig: true });
+  handlers.set('GET /api/model-catalog', route => route.fulfill({ status: 503, json: { detail: 'offline' } }));
+  handlers.set('POST /api/providers/provider-a/models', route => route.fulfill({ json: { data: [{ id: 'alpha' }, { id: 'beta' }, { id: 'unknown' }, { id: 'conflict' }, { id: 'alpha' }] } }));
+  const model = (id, canonical_model_id) => ({ id, name: id, canonical_model_id, cost: {}, last_updated: null });
+  handlers.set('GET /api/quota/reference-prices', route => route.fulfill({ json: { providers: [
+    { id: 'platform', name: '平台', models: [model('alpha', 'openai/alpha'), model('beta', 'anthropic/beta'), model('conflict', 'openai/conflict'), model('conflict', 'google/conflict')] },
+  ] } }));
+  await page.getByRole('link', { name: '模型名单及映射', exact: true }).click();
+  await btn('从上游批量添加').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('上游服务商').selectOption('provider-a');
+  await dialog.getByRole('button', { name: '读取模型清单' }).click();
+  await dialog.getByText('alpha', { exact: false }).waitFor();
+  assert.match(await dialog.getByText('alpha', { exact: false }).innerText(), /OpenAI/);
+  assert.match(await dialog.getByText('conflict', { exact: false }).innerText(), /厂商冲突/);
+  assert.match(await dialog.getByText('unknown', { exact: false }).innerText(), /未匹配/);
+  await dialog.getByLabel('模型厂商').selectOption('OpenAI');
+  await dialog.getByRole('button', { name: '选择筛选结果' }).click();
+  await dialog.getByLabel('模型厂商').selectOption('全部');
+  await dialog.getByRole('checkbox', { name: /beta/ }).check();
+  await dialog.getByRole('button', { name: '添加所选模型' }).click();
+  const rows = page.locator('.mapping-table tbody tr');
+  await rows.first().waitFor();
+  assert.equal(await rows.count(), 2);
+  for (const [i, name] of ['alpha', 'beta'].entries()) {
+    const inputs = rows.nth(i).locator('input:not([type=checkbox])');
+    assert.deepEqual(await inputs.evaluateAll(els => els.map(el => el.value)), [name, name, name]);
+  }
+  assert.deepEqual(writes.map(w => w.path), ['/api/providers/provider-a/models']);
+  assert.equal(await page.getByRole('button', { name: '保存配置' }).isEnabled(), true);
 });

@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "./types";
 
-type ReferenceModel = { id: string; name: string; canonical_model_id: string | null; last_updated: string | null; cost: Record<string, unknown> };
-type Provider = { id: string; name: string; models: ReferenceModel[] };
-type Catalog = { source: string; collected_at: string; providers: Provider[] };
+export type ReferenceModel = { id: string; name: string; canonical_model_id: string | null; last_updated: string | null; cost: Record<string, unknown> };
+export type ReferenceProvider = { id: string; name: string; models: ReferenceModel[] };
+export type Catalog = { source: string; collected_at: string; providers: ReferenceProvider[] };
 const manufacturers: Record<string, string> = { openai: "OpenAI", google: "Google", anthropic: "Anthropic", deepseek: "DeepSeek", xai: "xAI", "x-ai": "xAI", alibaba: "Alibaba", qwen: "Alibaba", moonshotai: "Moonshot AI", mistralai: "Mistral AI", meta: "Meta", "meta-llama": "Meta", cohere: "Cohere" };
-function manufacturer(provider: Provider, model: ReferenceModel) {
+export function manufacturer(provider: ReferenceProvider, model: ReferenceModel) {
   const prefix = model.canonical_model_id?.split("/")[0]?.toLowerCase();
   // Only explicit canonical identities or a known first-party platform count.
   return prefix ? manufacturers[prefix] || "其他 / 未明确" : manufacturers[provider.id.toLowerCase()] || "其他 / 未明确";

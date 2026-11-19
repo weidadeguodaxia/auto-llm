@@ -8,7 +8,7 @@ const sections = [
     description: "添加或编辑业务上游的地址、API Key、启用状态及模型白名单。白名单为空时不额外限制模型；服务商 Key 只用于服务端向上游发起请求。",
   },
   {
-    title: "模型映射", href: "#models",
+    title: "模型名单及映射", href: "#models",
     description: "维护客户端模型名称与上游模型名称的对应关系。映射按厂商类型共享；客户端目录展示客户端模型名，不展示服务商前缀。",
   },
   {

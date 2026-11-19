@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, Copy, Eye, Loader2, Pencil, Plus, Power, RotateCcw, Terminal, Trash2, X } from "lucide-react";
 import { api, ApiError, modelLabel, type AccessSnapshot, type Config, type Model, type Provider, type VirtualKey } from "./types";
 import AccessDialog from "./AccessDialog";
 import { compareUsage, KeyPlan, QuotaPercent, type QuotaSummary } from "./KeyQuotaSummary";
 import ModelCapabilities from "./ModelCapabilities";
+import { manufacturer, type Catalog } from "./ReferencePrices";
 import { KeyEditor, type Write } from "./QuotaManagement";
 
 const EMPTY: AccessSnapshot = { revision: 0, providers: [], virtual_keys: [] };
@@ -409,6 +410,47 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
 }
 
 export function ModelMappingEditor({ config, access, accessError, managed, onChange }: { config: Config; access: AccessSnapshot | null; accessError?: string; managed: boolean; onChange: (config: Config) => void }) {
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [providerId, setProviderId] = useState("");
+  const [catalog, setCatalog] = useState<string[] | null>(null);
+  const [reference, setReference] = useState<Catalog | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchError, setBatchError] = useState("");
+  const [referenceError, setReferenceError] = useState(false);
+  const [selectedModels, setSelectedModels] = useState<string[]>([]);
+  const [query, setQuery] = useState("");
+  const [maker, setMaker] = useState("全部");
+  const providers = access?.providers.filter(p => p.type === "openai" && p.enabled && p.api_key_configured) ?? [];
+  const makersByModel = useMemo(() => {
+    const matches = new Map<string, Set<string>>();
+    for (const provider of reference?.providers ?? []) for (const model of provider.models) {
+      const name = manufacturer(provider, model);
+      if (name === "其他 / 未明确") continue;
+      for (const id of [model.id, model.canonical_model_id]) {
+        if (!id) continue;
+        const values = matches.get(id) ?? new Set<string>(); values.add(name); matches.set(id, values);
+      }
+    }
+    return matches;
+  }, [reference]);
+  function modelMaker(id: string) {
+    const matches = makersByModel.get(id);
+    return !matches?.size ? "未匹配" : matches.size === 1 ? [...matches][0] : "厂商冲突";
+  }
+  async function loadBatchCatalog() {
+    if (!providerId) return;
+    setBatchBusy(true); setBatchError(""); setReferenceError(false); setCatalog(null); setSelectedModels([]); setMaker("全部");
+    try {
+      const [upstream, prices] = await Promise.allSettled([
+        api<{ data: { id: string }[] }>(`/api/providers/${encodeURIComponent(providerId)}/models`, {}),
+        api<Catalog>("/api/quota/reference-prices"),
+      ]);
+      if (upstream.status === "rejected") throw upstream.reason;
+      setCatalog([...new Set(upstream.value.data.map(item => item.id).filter(id => typeof id === "string" && !!id.trim()))].sort());
+      if (prices.status === "fulfilled") setReference(prices.value);
+      else { setReference(null); setReferenceError(true); }
+    } catch (error) { setBatchError((error as Error).message); } finally { setBatchBusy(false); }
+  }
   const models = config.models.filter((item) => item.id !== "auto" && item.provider_type === "openai");
   const options = [...new Set([
     ...(access?.providers.filter((item) => item.type === "openai").flatMap((item) => item.model_whitelist) ?? []),
@@ -421,11 +463,33 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
     const id = `m-${Array.from(crypto.getRandomValues(new Uint8Array(6)), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
     onChange({ ...config, models: [...config.models, { id, name: "", provider_type: "openai", upstream: "", enabled: true, description: "" }] });
   }
+  const existingNames = new Set(models.map(model => model.name || model.id));
+  const available = (catalog ?? []).filter(id => id.length <= 120 && id.trim() === id && !existingNames.has(id) && !config.models.some(model => model.id === id) && id !== "自动优选" && id !== "auto");
+  const filtered = (catalog ?? []).filter(id => (!query.trim() || id.toLowerCase().includes(query.trim().toLowerCase())) && (maker === "全部" || modelMaker(id) === maker));
+  const makerOptions = [...new Set((catalog ?? []).map(modelMaker))].sort();
+  function addSelected() {
+    const valid = selectedModels.filter(id => available.includes(id));
+    const additions: Model[] = valid.map(name => ({ id: `m-${Array.from(crypto.getRandomValues(new Uint8Array(6)), byte => byte.toString(16).padStart(2, "0")).join("")}`, name, provider_type: "openai", upstream: name, enabled: true, description: name }));
+    onChange({ ...config, models: [...config.models, ...additions] });
+    setBatchOpen(false);
+  }
   function references(id: string) {
     return [...config.policies.filter((item) => item.allowed_models.includes(id)).map((item) => `策略「${item.name}」`), ...(access?.virtual_keys.filter((item) => !item.auto_enabled && item.model_ids.includes(id)).map((item) => `Key「${item.name}」`) ?? [])];
   }
   return <section className="panel settings-panel model-mapping-panel">
-    <div className="section-heading"><h2>客户端模型 → 上游模型</h2><button onClick={add}><Plus size={14} />添加映射</button></div>
+    <div className="section-heading"><h2>客户端模型 → 上游模型</h2><div className="mapping-actions"><button onClick={add}><Plus size={14} />手动添加</button><button onClick={() => { setBatchOpen(true); setCatalog(null); setSelectedModels([]); setBatchError(""); setReferenceError(false); setQuery(""); setMaker("全部"); }}><Plus size={14} />从上游批量添加</button></div></div>
+    {batchOpen && <AccessDialog title="从上游批量添加模型" busy={batchBusy} close={() => setBatchOpen(false)}>
+      <div className="mapping-batch-fields"><label>上游服务商<select value={providerId} disabled={batchBusy} onChange={e => { setProviderId(e.target.value); setCatalog(null); setSelectedModels([]); setBatchError(""); }}><option value="">请选择已启用且配置密钥的服务商</option>{providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label><button type="button" disabled={!providerId || batchBusy} onClick={() => void loadBatchCatalog()}>{batchBusy ? "读取中…" : "读取模型清单"}</button></div>
+      <p className="muted">读取会访问所选上游。厂商根据本地费率参考目录精确匹配，仅供参考；模型映射仍对同类型服务商生效。</p>
+      {batchError && <p className="error" role="alert">{batchError}</p>}
+      {referenceError && <p className="error" role="alert">费率参考目录读取失败，厂商暂无法匹配，仍可选择模型。</p>}
+      {catalog && <><div className="mapping-batch-fields"><label>搜索模型<input value={query} onChange={e => setQuery(e.target.value)} placeholder="输入模型名称" /></label><label>模型厂商<select value={maker} onChange={e => setMaker(e.target.value)}><option>全部</option>{makerOptions.map(value => <option key={value}>{value}</option>)}</select></label></div>
+        <div className="mapping-batch-summary"><span>已选 {selectedModels.length} 个 · 共 {catalog.length} 个</span><button type="button" onClick={() => setSelectedModels(old => [...new Set([...old, ...filtered.filter(id => available.includes(id))])])}>选择筛选结果</button><button type="button" onClick={() => setSelectedModels([])}>清空选择</button></div>
+        <div className="access-checkbox-list mapping-batch-list">{filtered.map(id => <label key={id}><input type="checkbox" checked={selectedModels.includes(id)} disabled={!available.includes(id)} onChange={() => setSelectedModels(old => toggle(old, id))} /><span>{id} <small className="muted">· {modelMaker(id)}{existingNames.has(id) ? " · 客户端名称已存在" : !available.includes(id) ? " · 名称不符合配置要求" : ""}</small></span></label>)}</div>
+        {!filtered.length && <p className="muted">没有符合条件的模型。</p>}</>}
+      <div className="access-form-actions"><button type="button" disabled={batchBusy} onClick={() => setBatchOpen(false)}>取消</button><button type="button" className="primary-button" disabled={batchBusy || !selectedModels.length} onClick={addSelected}>添加所选模型</button></div>
+      <p className="muted">添加后，客户端模型名、上游模型名及说明默认相同；请检查并点击页面上的“保存配置”生效。</p>
+    </AccessDialog>}
     {managed && <ModelCapabilities />}
     <div className="provider-type-tabs" role="tablist" aria-label="模型映射厂商类型"><button role="tab" aria-selected="true" id="mapping-type-openai" aria-controls="mapping-openai">OpenAI</button></div>
     <p className="muted">OpenAI 下的映射对所有 OpenAI 类型服务商生效，无需选择服务商。实际调用仍受虚拟 Key 授权与服务商白名单限制。</p>
@@ -443,6 +507,6 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
         <td className="mapping-enabled"><input aria-label={`${item.id} 启用映射`} type="checkbox" checked={item.enabled} onChange={(e) => update(item.id, { enabled: e.target.checked })} /></td>
         <td><button className="danger-button mapping-delete" aria-label={`删除 ${item.name || item.id} 映射`} disabled={refs.length > 0} title={refs.length ? `被${refs.join("、")}引用；删除或停用前需先解除引用。` : "删除此映射"} onClick={() => onChange({ ...config, models: config.models.filter((model) => model.id !== item.id) })}><Trash2 size={14} />删除</button></td>
       </tr>;
-    })}</tbody></table></div> : <p className="empty-row">暂无模型映射，点击“添加映射”创建。</p>}</div>
+    })}</tbody></table></div> : <p className="empty-row">暂无模型映射，点击“手动添加”或“从上游批量添加”创建。</p>}</div>
   </section>;
 }
