@@ -4,6 +4,8 @@ managed 模式的 `GET /v1/models` 同时返回 OpenAI 兼容的 `data` 和 Code
 
 对外每个映射只展示一次：`data.id` / `models.slug` 和 `display_name` 均为客户端模型名，`owned_by` 统一为 `auto-llm`。不返回内部服务商 ID、名称、地址或服务商前缀；`client_version` 查询参数不会改变这条边界。管理接口仍可向受信管理员展示内部连接。自动优选仍提供候选共同思考等级，普通模型按其真实上游模型查询能力。
 
+管理页「模型名单及映射」按已添加模型的上游名称匹配厂商：OpenAI 标签固定，Google 等标签按需出现。「全部」保留所有映射；未匹配或厂商冲突的模型不会归到 OpenAI。切换标签不会改变草稿、协议、白名单或路由。
+
 ## 上游以 Gemini 型号后缀表示思考等级
 
 在「模型名单及映射 → 从上游批量添加」读取清单时，`gemini-4-neon-low`、`gemini-4-neon-high` 等已知后缀会折叠为一条 `gemini-4-neon`。勾选基础名即可；点击「保存配置」后，一条映射记录基础名和清单实际返回的等级（`upstream_efforts`），不补齐未发现的等级，也不修改已有映射。`gemini-4-argon-low` 归入 `gemini-4-argon`；`gemini-4-hydrogen-tiered-high/xhigh` 归入独立的 `gemini-4-hydrogen-tiered`，不会路由到普通 Hydrogen。Tiered 可参考 Hydrogen 的厂商和报价，结算只使用具体后缀或 Tiered 基础名的费率。其他未识别的后缀（如 `-sonar`）保持原样。

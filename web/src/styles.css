@@ -1485,6 +1485,7 @@ label,
 .access-form-actions .danger-button { margin-right: auto; }
 .danger-button { color: var(--negative); }
 .provider-type-tabs { display: flex; border-bottom: 1px solid var(--line); gap: 22px; margin: 10px 0 20px; }
+.mapping-maker-tabs { flex-wrap: wrap; row-gap: 0; }
 .provider-type-tabs button { border: 0; border-radius: 0; padding: 10px 0; margin-bottom: -1px; color: var(--muted); }
 .provider-type-tabs button[aria-selected="true"] { color: #fff; border-bottom: 2px solid var(--accent); }
 .secret-result { margin-bottom: 24px; }

@@ -600,6 +600,70 @@ test('模型名单从上游批量添加，按费率参考匹配厂商且不自�
   assert.equal(await page.getByRole('button', { name: '保存配置' }).isEnabled(), true);
 });
 
+test('模型名单按已添加的上游型号显示厂商标签，保存重载后无需重新读取上游', async t => {
+  const model = (id, upstream) => ({ id, name: `别名-${id}`, provider_type: 'openai', upstream, enabled: true, description: id });
+  const initialModels = [model('gpt', 'gpt-fixture'), model('custom', 'unlisted')];
+  const { page, handlers, btn, writes, reads } = await setup(t, { credentials: true, modelConfig: true, initialModels });
+  const ref = (id, ids) => ({ id, name: id, models: ids.map(name => ({ id: name, canonical_model_id: `${id}/${name}` })) });
+  handlers.set('GET /api/model-catalog', route => route.fulfill({ status: 503, json: { detail: 'offline' } }));
+  handlers.set('GET /api/quota/reference-prices', route => route.fulfill({ json: { providers: [
+    ref('openai', ['gpt-fixture']), ref('google', ['gemini-4-hydrogen']), ref('anthropic', ['never-added']),
+  ] } }));
+  handlers.set('POST /api/providers/provider-a/models', route => route.fulfill({ json: { data: [{ id: 'gemini-4-hydrogen-tiered-high' }] } }));
+  handlers.set('PUT /api/config', route => {
+    const saved = route.request().postDataJSON();
+    handlers.set('GET /api/config', read => read.fulfill({ json: saved }));
+    return route.fulfill({ json: saved });
+  });
+  await page.getByRole('link', { name: '模型名单及映射', exact: true }).click();
+  const tabs = page.getByRole('tablist', { name: '模型映射厂商类型' });
+  const tab = name => tabs.getByRole('tab', { name, exact: true });
+  const panel = page.getByRole('tabpanel', { name: 'Google', exact: true });
+  await tab('未匹配').waitFor();
+  assert.equal(await tab('OpenAI').getAttribute('aria-selected'), 'true');
+  assert.equal(await page.getByLabel('gpt 客户端模型名').inputValue(), '别名-gpt');
+  assert.equal(await tab('Google').count(), 0);
+  assert.equal(await tab('Anthropic').count(), 0);
+  assert.deepEqual(writes, []);
+  await btn('从上游批量添加').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('上游服务商').selectOption('provider-a');
+  await dialog.getByRole('button', { name: '读取模型清单' }).click();
+  await dialog.getByRole('checkbox', { name: /^gemini-4-hydrogen-tiered · Google/ }).check();
+  await dialog.getByRole('button', { name: '添加所选模型' }).click();
+  await panel.waitFor();
+  assert.deepEqual((await tabs.getByRole('tab').allTextContents()).slice(0, 2), ['OpenAI', 'Google']);
+  assert.equal(await panel.locator('tbody tr').count(), 1);
+  await panel.getByLabel(/客户端模型名$/).fill('我的模型');
+  await tab('OpenAI').click();
+  assert.equal(await page.locator('.mapping-table tbody tr').count(), 1);
+  assert.equal(await page.getByLabel('gpt 客户端模型名').inputValue(), '别名-gpt');
+  await tab('OpenAI').press('ArrowRight');
+  assert.equal(await panel.getByLabel(/客户端模型名$/).inputValue(), '我的模型');
+  assert.equal(reads.filter(path => path === '/api/quota/reference-prices').length, 1);
+  await btn('保存配置').click();
+  await page.getByText('配置已保存', { exact: true }).waitFor();
+  assert.equal(writes.at(-1).body.models.length, 3);
+  assert.equal(writes.at(-1).body.models.at(-1).provider_type, 'openai');
+  await page.reload();
+  await tab('Google').click();
+  assert.equal(await panel.getByLabel(/客户端模型名$/).inputValue(), '我的模型');
+  for (const width of [1100, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.ok(await tabs.evaluate(el => el.getBoundingClientRect().right <= innerWidth && el.scrollWidth <= el.clientWidth));
+    await screenshot(page, `mapping-maker-tabs-${width}`);
+  }
+  await tab('全部').click();
+  assert.equal(await page.locator('.mapping-table tbody tr').count(), 3);
+  assert.deepEqual(writes.map(w => w.path), ['/api/providers/provider-a/models', '/api/config']);
+
+  handlers.set('GET /api/quota/reference-prices', route => route.fulfill({ status: 503, json: {} }));
+  await page.reload();
+  await page.getByText('厂商目录读取失败，当前显示全部映射。').waitFor();
+  assert.equal(await tab('全部').getAttribute('aria-selected'), 'true');
+  assert.equal(await page.locator('.mapping-table tbody tr').count(), 3);
+});
+
 test('批量模型合并已知思考等级，仅保存实际上游等级且不覆盖已有映射', async t => {
   const existing = { id: 'existing', name: 'gemini-4-carbon', provider_type: 'openai', upstream: 'gemini-4-carbon', upstream_efforts: ['high'], enabled: true, description: '保留原配置' };
   const { page, handlers, btn, writes } = await setup(t, { credentials: true, modelConfig: true, initialModels: [existing] });

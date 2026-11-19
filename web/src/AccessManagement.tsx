@@ -418,6 +418,9 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
   const [providerId, setProviderId] = useState("");
   const [catalog, setCatalog] = useState<string[] | null>(null);
   const [reference, setReference] = useState<Catalog | null>(null);
+  const referenceRequest = useRef<Promise<Catalog> | null>(null);
+  const [selectedTab, setSelectedTab] = useState("OpenAI");
+  const [editingRow, setEditingRow] = useState<{ id: string; maker: string } | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchError, setBatchError] = useState("");
   const [referenceError, setReferenceError] = useState(false);
@@ -425,6 +428,21 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
   const [query, setQuery] = useState("");
   const [maker, setMaker] = useState("全部");
   const providers = access?.providers.filter(p => p.type === "openai" && p.enabled && p.api_key_configured) ?? [];
+  // The bundled reference catalog is local to AutoLLM. Opening this page must
+  // never fetch a provider's /models or require re-importing saved mappings.
+  function readReference() {
+    return referenceRequest.current ??= api<Catalog>("/api/quota/reference-prices").catch(error => {
+      referenceRequest.current = null;
+      throw error;
+    });
+  }
+  useEffect(() => {
+    if (!managed) return;
+    let active = true;
+    void readReference().then(value => { if (active) setReference(value); })
+      .catch(() => { if (active) setReferenceError(true); });
+    return () => { active = false; };
+  }, [managed]);
   const makersByModel = useMemo(() => {
     const matches = new Map<string, Set<string>>();
     for (const provider of reference?.providers ?? []) for (const model of provider.models) {
@@ -443,15 +461,15 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
   }
   async function loadBatchCatalog() {
     if (!providerId) return;
-    setBatchBusy(true); setBatchError(""); setReferenceError(false); setCatalog(null); setSelectedModels([]); setMaker("全部");
+    setBatchBusy(true); setBatchError(""); setCatalog(null); setSelectedModels([]); setMaker("全部");
     try {
       const [upstream, prices] = await Promise.allSettled([
         api<{ data: { id: string }[] }>(`/api/providers/${encodeURIComponent(providerId)}/models`, {}),
-        api<Catalog>("/api/quota/reference-prices"),
+        readReference(),
       ]);
       if (upstream.status === "rejected") throw upstream.reason;
       setCatalog([...new Set(upstream.value.data.map(item => item.id).filter(id => typeof id === "string" && !!id.trim()))].sort());
-      if (prices.status === "fulfilled") setReference(prices.value);
+      if (prices.status === "fulfilled") { setReference(prices.value); setReferenceError(false); }
       else { setReference(null); setReferenceError(true); }
     } catch (error) { setBatchError((error as Error).message); } finally { setBatchBusy(false); }
   }
@@ -470,6 +488,19 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
   }, [catalog]);
   const catalogModels = useMemo(() => [...catalogGroups.keys()].sort(), [catalogGroups]);
   const models = config.models.filter((item) => item.id !== "auto" && item.provider_type === "openai");
+  const groups = new Map<string, Model[]>();
+  for (const model of models) {
+    const name = model.id === editingRow?.id ? editingRow.maker : modelMaker(model.upstream ?? "");
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name)!.push(model);
+  }
+  const tabs = managed ? ["OpenAI", ...(reference ? [...groups.keys()].filter(m => m !== "OpenAI").sort() : []), "全部"] : ["OpenAI"];
+  const activeTab = !managed ? "OpenAI" : !reference || !tabs.includes(selectedTab) ? "全部" : selectedTab;
+  const visibleModels = !managed || activeTab === "全部" ? models : groups.get(activeTab) ?? [];
+  function chooseTab(name: string) {
+    setEditingRow(null);
+    setSelectedTab(name);
+  }
   const options = [...new Set([
     ...(access?.providers.filter((item) => item.type === "openai").flatMap((item) => item.model_whitelist) ?? []),
     ...models.flatMap((item) => item.upstream ? [item.upstream] : []),
@@ -479,6 +510,7 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
   }
   function add() {
     const id = `m-${Array.from(crypto.getRandomValues(new Uint8Array(6)), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+    chooseTab("全部");
     onChange({ ...config, models: [...config.models, { id, name: "", provider_type: "openai", upstream: "", enabled: true, description: "" }] });
   }
   const existingNames = new Set(models.map(model => model.name || model.id));
@@ -494,13 +526,15 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
       return { id: `m-${Array.from(crypto.getRandomValues(new Uint8Array(6)), byte => byte.toString(16).padStart(2, "0")).join("")}`, name, provider_type: "openai", upstream: name, enabled: true, description: name, ...(efforts?.length ? { upstream_efforts: efforts } : {}) };
     });
     onChange({ ...config, models: [...config.models, ...additions] });
+    const addedMakers = new Set(valid.map(modelMaker));
+    chooseTab(addedMakers.size === 1 ? modelMaker(valid[0]) : "全部");
     setBatchOpen(false);
   }
   function references(id: string) {
     return [...config.policies.filter((item) => item.allowed_models.includes(id)).map((item) => `策略「${item.name}」`), ...(access?.virtual_keys.filter((item) => !item.auto_enabled && item.model_ids.includes(id)).map((item) => `Key「${item.name}」`) ?? [])];
   }
   return <section className="panel settings-panel model-mapping-panel">
-    <div className="section-heading"><h2>客户端模型 → 上游模型</h2><div className="mapping-actions"><button onClick={add}><Plus size={14} />手动添加</button><button onClick={() => { setBatchOpen(true); setCatalog(null); setSelectedModels([]); setBatchError(""); setReferenceError(false); setQuery(""); setMaker("全部"); }}><Plus size={14} />从上游批量添加</button></div></div>
+    <div className="section-heading"><h2>客户端模型 → 上游模型</h2><div className="mapping-actions"><button onClick={add}><Plus size={14} />手动添加</button><button onClick={() => { setBatchOpen(true); setCatalog(null); setSelectedModels([]); setBatchError(""); setQuery(""); setMaker("全部"); }}><Plus size={14} />从上游批量添加</button></div></div>
     {batchOpen && <AccessDialog title="从上游批量添加模型" busy={batchBusy} close={() => setBatchOpen(false)}>
       <div className="mapping-batch-fields"><label>上游服务商<select value={providerId} disabled={batchBusy} onChange={e => { setProviderId(e.target.value); setCatalog(null); setSelectedModels([]); setBatchError(""); }}><option value="">请选择已启用且配置密钥的服务商</option>{providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label><button type="button" disabled={!providerId || batchBusy} onClick={() => void loadBatchCatalog()}>{batchBusy ? "读取中…" : "读取模型清单"}</button></div>
       <p className="muted">读取会访问所选上游。厂商优先按费率目录中的型号匹配，已知变体可参考同系列；厂商相同不代表结算价相同。模型映射仍对同类型服务商生效。</p>
@@ -517,17 +551,30 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
       <p className="muted">添加后，客户端模型名、上游模型名及说明默认相同；请检查并点击页面上的“保存配置”生效。</p>
     </AccessDialog>}
     {managed && <ModelCapabilities />}
-    <div className="provider-type-tabs" role="tablist" aria-label="模型映射厂商类型"><button role="tab" aria-selected="true" id="mapping-type-openai" aria-controls="mapping-openai">OpenAI</button></div>
-    <p className="muted">OpenAI 下的映射对所有 OpenAI 类型服务商生效，无需选择服务商。实际调用仍受虚拟 Key 授权与服务商白名单限制。</p>
+    <div className="provider-type-tabs mapping-maker-tabs" role="tablist" aria-label="模型映射厂商类型">{tabs.map((name, index) =>
+      <button key={name} role="tab" aria-selected={name === activeTab} tabIndex={name === activeTab ? 0 : -1}
+        id={`mapping-maker-${index}`} aria-controls="mapping-models" onClick={() => chooseTab(name)}
+        disabled={managed && !reference && name !== "全部"}
+        onKeyDown={e => {
+          if (tabs.length < 2 || !reference) return;
+          const next = e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : e.key === "ArrowRight" ? (index + 1) % tabs.length : e.key === "ArrowLeft" ? (index + tabs.length - 1) % tabs.length : -1;
+          if (next < 0) return;
+          e.preventDefault(); chooseTab(tabs[next]); document.getElementById(`mapping-maker-${next}`)?.focus();
+        }}>{name}</button>)}</div>
+    <p className="muted">按上游模型的厂商分组。所有映射仍使用 OpenAI 兼容协议；实际调用受虚拟 Key 授权与服务商白名单限制。</p>
+    {managed && !reference && <p className="muted" role="status">{referenceError ? "厂商目录读取失败，当前显示全部映射。" : "正在读取厂商目录…"}</p>}
     {accessError && <p className="error" role="alert">{accessError}</p>}
     <datalist id="mapping-upstream-models">{options.map((model) => <option key={model} value={model} />)}</datalist>
-    <div role="tabpanel" id="mapping-openai" aria-labelledby="mapping-type-openai">{models.length ? <div className="mapping-table-scroll" role="region" aria-label="模型映射表格" tabIndex={0}><table className="mapping-table">
+    <div role="tabpanel" id="mapping-models" aria-labelledby={`mapping-maker-${tabs.indexOf(activeTab)}`}>{visibleModels.length ? <div className="mapping-table-scroll" role="region" aria-label="模型映射表格" tabIndex={0}><table className="mapping-table">
       <thead><tr><th scope="col">客户端模型名</th><th scope="col">上游模型名</th><th scope="col">说明</th><th scope="col">引用</th><th scope="col">启用</th><th scope="col">操作</th></tr></thead>
-      <tbody>{models.map((item) => {
+      <tbody>{visibleModels.map((item) => {
       const refs = references(item.id);
-      return <tr key={item.id}>
+      return <tr key={item.id} onBlur={e => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setEditingRow(null);
+      }}>
         <td><input aria-label={`${item.id} 客户端模型名`} value={item.name ?? item.id} maxLength={120} placeholder="auto-sol" onChange={(e) => update(item.id, { name: e.target.value })} /></td>
-        <td><input aria-label={`${item.id} 上游模型名`} value={item.upstream ?? ""} list="mapping-upstream-models" maxLength={120} placeholder="gpt-6.1-sol" onChange={(e) => {
+        <td><input aria-label={`${item.id} 上游模型名`} value={item.upstream ?? ""} list="mapping-upstream-models" maxLength={120} placeholder="gpt-6.1-sol"
+          onFocus={() => { if (managed && activeTab !== "全部") setEditingRow({ id: item.id, maker: activeTab }); }} onChange={(e) => {
           if (e.target.value !== (item.upstream ?? "")) update(item.id, { upstream: e.target.value, upstream_efforts: null });
         }} /></td>
         <td><input aria-label={`${item.id} 说明`} value={item.description} maxLength={200} onChange={(e) => update(item.id, { description: e.target.value })} /></td>
@@ -535,6 +582,6 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
         <td className="mapping-enabled"><input aria-label={`${item.id} 启用映射`} type="checkbox" checked={item.enabled} onChange={(e) => update(item.id, { enabled: e.target.checked })} /></td>
         <td><button className="danger-button mapping-delete" aria-label={`删除 ${item.name || item.id} 映射`} disabled={refs.length > 0} title={refs.length ? `被${refs.join("、")}引用；删除或停用前需先解除引用。` : "删除此映射"} onClick={() => onChange({ ...config, models: config.models.filter((model) => model.id !== item.id) })}><Trash2 size={14} />删除</button></td>
       </tr>;
-    })}</tbody></table></div> : <p className="empty-row">暂无模型映射，点击“手动添加”或“从上游批量添加”创建。</p>}</div>
+    })}</tbody></table></div> : <p className="empty-row">{models.length ? "该厂商暂无已添加的模型。" : "暂无模型映射，点击“手动添加”或“从上游批量添加”创建。"}</p>}</div>
   </section>;
 }
