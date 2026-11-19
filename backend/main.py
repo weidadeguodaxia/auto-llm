@@ -1446,6 +1446,16 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
     body = payload.model_dump(exclude_unset=True, exclude={"policy", "allowed_models"})
     body["model"] = route["upstream_model"]
     _model_catalog().validate_effort(body, [body["model"]])
+    tools = body.get("tools")
+    if isinstance(tools, list):
+        default_image_model = os.environ.get("AUTO_LLM_DEFAULT_IMAGE_MODEL", "").strip()
+        for tool in tools:
+            if isinstance(tool, dict) and tool.get("type") == "image_generation" and "model" not in tool:
+                if default_image_model:
+                    tool["model"] = default_image_model
+                elif quota is not None:
+                    raise HTTPException(422, {"code": "quota_price_unavailable",
+                                              "message": "未配置默认生图模型；请配置 AUTO_LLM_DEFAULT_IMAGE_MODEL 或显式指定图像工具模型"})
     if capture is not None:
         capture.fields.update(upstream_model=clean(body["model"]), provider_name=clean(provider["name"], 120))
         try:

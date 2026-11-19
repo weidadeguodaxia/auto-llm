@@ -91,6 +91,76 @@ class QuotaRuntimeTests(AccessApiFixture):
         self.assertEqual((await self.request(tools=tools)).status_code, 200)
         self.assertEqual(len(self.calls), 6)
 
+    async def test_default_image_model_is_forwarded_and_priced_without_changing_route(self):
+        from backend.test_quota_image_pricing import MODEL, RATES, COST, USAGE as IMAGE_USAGE
+
+        explicit = 'synthetic-explicit-image'
+        self.usage.save_prices({'version': 'fixture', 'models': {'up-a-sol': RATE}, 'image_models': {
+            MODEL: RATES, explicit: {**RATES, 'image': {**RATES['image'], 'output': 60}},
+        }})
+        self.enable(priced=False)
+        missing = {'type': 'image_generation', 'size': '1024x1024'}
+        function = {'type': 'function', 'name': 'synthetic', 'model': 'untouched'}
+        expected_tool = MODEL
+        async def respond(request):
+            sent = json.loads(request.content)
+            self.assertEqual(sent['model'], 'up-a-sol')
+            self.assertEqual(sent['tools'], [function, {**missing, 'model': expected_tool}])
+            result = {'usage': USAGE, 'tools': sent['tools'], 'tool_usage': {'image_gen': IMAGE_USAGE},
+                      'output': [{'type': 'image_generation_call', 'status': 'completed'}]}
+            if sent.get('stream'):
+                return httpx.Response(200, content=response_event(**result), headers={'content-type': 'text/event-stream'})
+            return httpx.Response(200, json={'id': 'test', 'object': 'response', 'model': sent['model'],
+                                             'status': 'completed', **result})
+        self.handler(respond)
+        with patch.dict(os.environ, {'AUTO_LLM_DEFAULT_IMAGE_MODEL': MODEL}):
+            self.assertEqual((await self.request(tools=[function, missing])).json()['model'], 'auto-sol')
+            self.classify.assert_not_awaited()
+            response = await self.request(model='自动优选', stream=True, tools=[function, missing])
+            self.assertEqual(response.status_code, 200, response.text)
+            self.classify.assert_awaited_once()
+            expected_tool = explicit
+            response = await self.request(tools=[function, {**missing, 'model': explicit}])
+            self.assertEqual(response.status_code, 200, response.text)
+        billed = COST + Decimal(AMOUNT)
+        self.assertEqual(self.rows(), [('settled', str(billed))] * 2 +
+                         [('settled', str(billed + Decimal('0.0012')))])
+        with closing(self.usage.connect()) as db:
+            self.assertEqual([r[0] for r in db.execute('SELECT cost_usd FROM requests ORDER BY rowid')],
+                             [float(billed), float(billed), float(billed + Decimal('0.0012'))])
+
+    async def test_image_model_default_errors_do_not_send_or_admit(self):
+        from backend.test_quota_image_pricing import MODEL, RATES
+
+        self.usage.save_prices({'version': 'fixture', 'models': {'up-a-sol': RATE},
+                                'image_models': {MODEL: RATES}})
+        self.enable(priced=False)
+        tool = {'type': 'image_generation'}
+        for default, declaration, reason in (
+            ('', tool, '未配置默认生图模型'),
+            ('unpriced-image', tool, '图像工具模型没有可用图像费率'),
+            (MODEL, {**tool, 'model': 'unpriced-image'}, '图像工具模型没有可用图像费率'),
+            *((MODEL, {**tool, 'model': value}, 'model 必须为非空') for value in (None, '', '  ', [])),
+        ):
+            for stream in (False, True):
+                with self.subTest(default=default, tool=declaration, stream=stream), \
+                        patch.dict(os.environ, {'AUTO_LLM_DEFAULT_IMAGE_MODEL': default}):
+                    response = await self.request(stream=stream, tools=[declaration])
+                    self.assertEqual(response.status_code, 422, response.text)
+                    self.assertEqual(response.json()['error']['code'], 'quota_price_unavailable')
+                    self.assertIn(reason, response.json()['error']['message'])
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.rows(), [])
+
+    async def test_default_is_forwarded_without_enabling_quota(self):
+        tool = {'type': 'image_generation'}
+        for default in ('', 'synthetic-unpriced-image'):
+            with patch.dict(os.environ, {'AUTO_LLM_DEFAULT_IMAGE_MODEL': default}):
+                self.assertEqual((await self.request(tools=[tool])).status_code, 200)
+            body = json.loads(self.calls[-1].content)
+            self.assertEqual(body['tools'], [{**tool, 'model': default} if default else tool])
+        self.assertEqual(self.rows(), [])
+
     async def test_fast_contract_actual_tier_self_quota_and_isolation(self):
         self.enable()
         quota_pricing.set_rate(self.usage, 'up-a-sol', {**RATE, 'priority': {**RATE, 'output': '12'}})

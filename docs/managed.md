@@ -27,6 +27,7 @@
 | `AUTO_LLM_ACCESS_FILE` | 与配置库同目录的 `connections-access.json` | 服务商连接、虚拟 Key 授权摘要与密文引用，不保存 API Key 明文 |
 | `AUTO_LLM_SECRETS_DB` | 配置库同目录的 `api-keys.sqlite3` | AES-256-GCM 加密后的服务商、分类器与新虚拟 API Key |
 | `AUTO_LLM_SECRETS_KEY_FILE` | 配置库同目录的 `.keys/api-keys.master` | 独立 32 字节 AES 主密钥；0600，不放进密钥库或发布快照 |
+| `AUTO_LLM_DEFAULT_IMAGE_MODEL` | 空 | 在 `.env.managed` 中设置并重启服务后生效。仅补齐 `/v1/responses` 中未声明 `model` 的 `image_generation` 工具；填写上游模型 ID，需确认所选服务商支持、额度开启时有可用图像费率。详见[生图计价](quota.md#生图如何结算) |
 
 这些变量可由进程环境配置，路径固定后启动即用。Demo 保留 `.env` /进程环境兼容；managed 拒绝环境中的明文 API Key，网页保存的 Jev/Luna 覆盖及服务商凭据均写入加密 SQLite。`var/` 已忽略提交；数据库和主密钥须分别保持受限访问并同时纳入受控备份。
 

@@ -27,19 +27,24 @@ def _declared_model(tools):
         if item.get('type') != 'image_generation' or model is not None:
             _reject('只支持唯一的原生图像工具，不支持其他托管工具')
         _check_options(item)
+        if 'model' not in item:
+            _reject('图像工具须显式指定模型')
         model = item.get('model')
         if not isinstance(model, str) or not model or model.strip() != model:
-            _reject('图像工具须显式指定模型')
+            _reject('图像工具的 model 必须为非空且首尾无空白的字符串')
     if model is None:
         _reject('缺少图像工具声明')
     return model
 
 
 def tool_quote(document, tools):
-    from backend.quota_pricing import model_rate
+    from backend.quota_pricing import QuotaPriceError, model_rate
 
     model = _declared_model(tools)
-    rate = model_rate(document, model)
+    try:
+        rate = model_rate(document, model)
+    except QuotaPriceError as error:
+        raise QuotaPriceError(f'图像工具模型没有可用图像费率：{error}') from None
     if rate.get('kind') != 'image' or rate.get('model') not in document.get('image_models', {}):
         _reject('工具模型没有独立的图像费率')
     # A dated snapshot may inherit its base rate. Pin the actual declaration too:
