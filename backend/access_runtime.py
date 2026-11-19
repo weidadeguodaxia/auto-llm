@@ -51,13 +51,21 @@ def provider_allows(model, provider: dict) -> bool:
     return any(mapping_target(model, provider, effort) for effort in model.upstream_efforts or (None,))
 
 
-def permitted_targets(config, snapshot: dict, key: dict) -> dict[str, ModelTarget]:
+def bound_to(key, model, provider):
+    ids = key.get("model_bindings", {}).get(model.id)
+    return ids is None or provider["id"] in ids
+
+
+def permitted_targets(config, snapshot: dict, key: dict, *, directory=False) -> dict[str, ModelTarget]:
     providers = {item["id"]: item for item in snapshot["providers"]}
     if key["auto_enabled"]:
         policy = next((item for item in config.policies if item.id == key["policy_id"]), None)
         ids = set(policy.allowed_models) if policy else set()
     else:
         ids = set(key["model_ids"])
+    bindings = key.get("model_bindings", {})
+    if directory or not key["auto_enabled"]:
+        ids.update(bindings)
     result = {}
     # Stable choice for automatic routing: first eligible provider in this Key's
     # saved order. No retries or failover after a business request is sent.
@@ -67,7 +75,8 @@ def permitted_targets(config, snapshot: dict, key: dict) -> dict[str, ModelTarge
             continue
         for model in config.models:
             visible = (model.provider_type == provider["type"] and bool(model.upstream)
-                       and (not key["auto_enabled"] or provider_allows(model, provider)))
+                       and bound_to(key, model, provider)
+                       and ((not key["auto_enabled"] and model.id not in bindings) or provider_allows(model, provider)))
             if model.id != "auto" and model.id in ids and model.enabled and visible:
                 result[model_id(model, provider)] = ModelTarget(model, provider)
     return result
@@ -130,7 +139,7 @@ def resolve_direct_target(config, snapshot: dict, key: dict, requested_model: st
         model = matches[0]
         if model.enabled:
             for provider in selected:
-                if target := mapping_target(model, provider, effort):
+                if bound_to(key, model, provider) and (target := mapping_target(model, provider, effort)):
                     return target
         # A known disabled/unauthorized mapping must not fall through as raw input.
         return None
@@ -140,13 +149,20 @@ def resolve_direct_target(config, snapshot: dict, key: dict, requested_model: st
     for provider in providers.values():
         for model in models.values():
             if model.provider_type == provider["type"] and model_id(model, provider) == requested_model:
-                if provider in selected and model.enabled:
+                if provider in selected and model.enabled and bound_to(key, model, provider):
                     return mapping_target(model, provider, effort)
                 return None
 
     # Direct OpenAI-compatible clients may send any upstream model name. A
     # configured whitelist is the enforcement boundary; an empty list is open.
+    # A direct wire ID (including a Gemini effort suffix) for an explicitly
+    # bound mapping must not silently go to another provider.
+    wire_bindings = [model for model in models.values() if model.id in key.get("model_bindings", {})
+                     and any(mapping_upstream(model, level) == requested_model
+                             for level in model.upstream_efforts or (None,))]
     for provider in selected:
+        if wire_bindings and not any(model.enabled and bound_to(key, model, provider) for model in wire_bindings):
+            continue
         if not provider["model_whitelist"] or requested_model in provider["model_whitelist"]:
             return DirectTarget(provider, requested_model)
     return None
@@ -174,6 +190,9 @@ def validate_references(config, snapshot: dict) -> None:
             continue
         if not set(key["provider_ids"]) <= providers.keys():
             raise HTTPException(422, "虚拟 Key 引用的服务商不存在")
+        for mid, ids in key.get("model_bindings", {}).items():
+            if mid not in models or any(providers[pid]["type"] != models[mid].provider_type for pid in ids):
+                raise HTTPException(422, "模型绑定引用了不存在的映射或不匹配的服务商")
         if key["auto_enabled"]:
             policy = policies.get(key["policy_id"])
             if policy is None:
@@ -185,6 +204,7 @@ def validate_references(config, snapshot: dict) -> None:
             model = models.get(identity)
             if (model is None or not model.enabled or not model.upstream
                     or not any(model.provider_type == providers[provider_id]["type"]
+                               and bound_to(key, model, providers[provider_id])
                                and (not key["auto_enabled"] or provider_allows(model, providers[provider_id]))
                                for provider_id in key["provider_ids"])):
                 raise HTTPException(422, "目录模型须有已选的同类型服务商；自动策略候选还须符合服务商白名单")

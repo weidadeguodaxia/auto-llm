@@ -49,7 +49,7 @@ _DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _PROVIDER_FIELDS = {"id", "name", "type", "base_url", "api_key", "model_whitelist", "enabled"}
 _KEY_FIELDS = {"id", "name", "key_digest", "key_prefix", "provider_ids", "model_ids",
                "auto_enabled", "policy_id", "enabled", "created_at"}
-_KEY_INPUT = {"name", "provider_ids", "model_ids", "auto_enabled", "policy_id", "enabled"}
+_KEY_INPUT = {"model_bindings", "name", "provider_ids", "model_ids", "auto_enabled", "policy_id", "enabled"}
 _MAX_FILE_BYTES = 4 * 1024 * 1024
 Validator = Callable[[dict], None]
 
@@ -128,7 +128,7 @@ def _validate_snapshot(document: dict) -> None:
         provider_ids.add(provider["id"])
         provider_names.add(provider["name"].casefold())
     for key in keys:
-        if (not isinstance(key, dict) or set(key) not in (_KEY_FIELDS, _KEY_FIELDS | {"key_secret_ref"})
+        if (not isinstance(key, dict) or set(key) - {"key_secret_ref", "model_bindings"} != _KEY_FIELDS
                 or not isinstance(key["id"], str) or not _ID.fullmatch(key["id"])
                 or not _valid_text(key["name"]) or not isinstance(key["key_digest"], str)
                 or not _DIGEST.fullmatch(key["key_digest"])
@@ -138,6 +138,11 @@ def _validate_snapshot(document: dict) -> None:
                 or not _string_list(key["model_ids"], ids=True)
                 or type(key["auto_enabled"]) is not bool or type(key["enabled"]) is not bool
                 or not _valid_text(key["created_at"], 60)):
+            _reject()
+        bindings = key.get("model_bindings", {})
+        if not isinstance(bindings, dict) or any(
+                not isinstance(model, str) or not _ID.fullmatch(model) or not _string_list(ids, ids=True) or not ids
+                or not set(ids) <= set(key["provider_ids"]) for model, ids in bindings.items()):
             _reject()
         if "key_secret_ref" in key:
             if not isinstance(key["key_secret_ref"], str) or not re.fullmatch(r"[0-9a-f]{48}", key["key_secret_ref"]):

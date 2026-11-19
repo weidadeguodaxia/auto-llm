@@ -1,10 +1,60 @@
 """Public model identity must not expose internal connections or weaken grants."""
 import json
 
-from backend.test_access_api import AccessApiFixture
+from backend.test_access_api import AccessApiFixture, main
 
 
 class PublicModelTests(AccessApiFixture):
+    async def test_key_bound_pairs_survive_reload_and_do_not_enlarge_auto_policy(self):
+        await self.login()
+        payload = self.key_payload(auto=True, policy="policy-alpha", providers=["alpha", "beta"])
+        bindings = {"sol-a": ["beta"], "sol-b": ["beta"]}
+        response = await self.client.post("/api/virtual-keys", json={**payload, "model_bindings": bindings}, headers=self.write_headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        key = response.json()["api_key"]
+        self.assertEqual(self.access.authenticate(key)["model_bindings"], bindings)
+        catalog = (await self.models(key)).json()
+        self.assertEqual({m["id"] for m in catalog["data"]}, {"自动优选", "auto-sol", "auto-sol-b", "auto-luna"})
+        self.assertNotIn("beta", json.dumps(catalog))
+        for model in ("auto-sol", "up-a-sol", "auto-sol-b", "自动优选"):
+            self.assertEqual((await self.post(key, {"model": model, "input": "synthetic"})).status_code, 200)
+            self.assertEqual(self.calls[-1].url.host, "beta.example.test")
+        n = len(self.calls)
+        for model in ("alpha--sol-a", "自动优选"):
+            self.assertEqual((await self.post(key, {"model": model, "input": "synthetic", "allowed_models": ["auto-sol-b"]})).status_code, 403)
+        self.access.update_provider("beta", {"enabled": False}, self.access.revision)
+        self.assertEqual((await self.post(key, {"model": "auto-sol", "input": "synthetic"})).status_code, 403)
+        self.assertEqual(len(self.calls), n)
+
+    async def test_gemini_directory_and_wire_efforts_only_use_bound_provider(self):
+        self.config.models.append(main.DemoModel(id="neon", name="gemini-4-neon", upstream="gemini-4-neon",
+                                  upstream_efforts=["low", "medium"], description="synthetic"))
+        self.config_store.save(self.config.model_dump(), expected_revision=self.config_store.revision)
+        self.access.update_provider("alpha", {"model_whitelist": []}, self.access.revision)
+        self.access.update_provider("beta", {"model_whitelist": ["gemini-4-neon-low"]}, self.access.revision)
+        await self.login()
+        r = await self.client.post("/api/virtual-keys", headers=self.write_headers, json={
+            **self.key_payload(auto=True, policy="policy-alpha", providers=["alpha", "beta"]),
+            "model_bindings": {"neon": ["beta"]}})
+        token = r.json()["api_key"]
+        catalog = (await self.models(token)).json()["data"]
+        neon = next(m for m in catalog if m["id"] == "gemini-4-neon")
+        self.assertEqual(neon["api_supported_reasoning_efforts"], ["low"])
+        for name in ("gemini-4-neon", "gemini-4-neon-low"):
+            result = await self.post(token, {"model": name, "input": "synthetic"})
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(self.calls[-1].url.host, "beta.example.test")
+            self.assertEqual(json.loads(self.calls[-1].content)["model"], "gemini-4-neon-low")
+        self.assertEqual((await self.post(token, {"model": "gemini-4-neon-medium", "input": "synthetic"})).status_code, 403)
+
+    async def test_invalid_pairs_rejected_and_other_keys_keep_their_route(self):
+        original = await self.make_key()
+        for bindings in ({"sol-a": ["beta"]}, {"unknown": ["alpha"]}, {"sol-b": ["alpha"]}, {"sol-a": []}):
+            r = await self.client.post("/api/virtual-keys", json={**self.key_payload(), "model_bindings": bindings}, headers=self.write_headers)
+            self.assertEqual(r.status_code, 422, r.text)
+        self.assertEqual((await self.post(original["api_key"], {"model": "auto-sol", "input": "synthetic"})).status_code, 200)
+        self.assertEqual(self.calls[-1].url.host, "alpha.example.test")
+
     async def test_catalog_identity_and_capabilities_are_independent_of_provider_names_and_count(self):
         key = await self.make_key(providers=["alpha", "beta"], models=["sol-a", "luna-a"])
         baseline = (await self.models(key["api_key"], client_version="0.164.0")).json()

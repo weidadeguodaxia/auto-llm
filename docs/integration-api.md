@@ -33,7 +33,7 @@
 1. `GET /plans` 获取可选套餐。**创建时默认跟随默认套餐**。如需指定套餐，可以先创建停用的凭证：`POST /virtual-keys`，例如 `{"name":"张三","provider_ids":["provider-a"],"enabled":false}`。服务商和策略 ID 从上述选项接口获取；如要指定目录展示模型，映射 ID 仍由管理员提供。
 2. 从 `201` 响应中取得 `virtual_key.id` 和 `api_key`。将明文只交给目标用户或密钥管理系统，不要记录创建响应。集成接口不能重新读取既有 Key 的明文。创建不是幂等操作；超时后不要自动重发，先核对凭证列表。
 3. `PATCH /virtual-keys/{key_id}`，传 `{"plan_id":"从套餐列表获取的 ID"}`；传 `{"plan_id":null}` 恢复跟随默认套餐。换套餐不清零已用额度、不重开周期。
-4. 用同一 `PATCH` 传 `{"enabled":true}`，成功后再向用户交付 Key。也可更新 `name`、`provider_ids`、`model_ids`、`auto_enabled`、`policy_id`；省略的字段沿用原值，列表整体替换。启用自动优选要绑定有效策略，切换模式沿用管理界面的授权规则。套餐与凭证配置分库存放，**不要在同一 PATCH 中混传**，否则返回 `422` 且不执行。路径只放列表中的内部 `id`，不要放 Key 明文。
+4. 用同一 `PATCH` 传 `{"enabled":true}`，成功后再向用户交付 Key。也可更新 `name`、`provider_ids`、`model_ids`、`auto_enabled`、`policy_id`；省略的字段沿用原值，列表整体替换。启用自动优选要绑定有效策略，切换模式沿用管理界面的授权规则。可选 `model_bindings` 格式为 `{ "映射ID": ["服务商ID"] }`，整体替换、省略保留；绑定既控制展示也约束该映射的连接，不扩大自动策略。套餐与凭证配置分库存放，**不要在同一 PATCH 中混传**，否则返回 `422` 且不执行。路径只放列表中的内部 `id`，不要放 Key 明文。
 
 - **使用统计**：`start`、`end` 是包含边界的 Unix 秒数，可带小数。`end` 默认当前时间，`start` 默认 `end` 前 24 小时。统计按内部 Key ID 聚合，改名不影响历史；包含总请求数、错误数、Token 数及估算费用 `cost_usd`，不返回请求明细。无已知用量或费用时相应字段可为 `null`。统计费用是估算值，不是额度扣费；已按保留策略清除的记录不计入。
 - **套餐额度**：`plan_id: null` 表示未单独分配，实际使用 `effective_plan`（默认套餐）。`windows` 返回 `5h`、`7d` 的已用、上限、剩余 USD（十进制字符串），以及 `expires_at`（Unix 秒数，未启动为 `null`）。`enabled: false` 表示未执行限额，仍可查看配置的套餐和窗口。

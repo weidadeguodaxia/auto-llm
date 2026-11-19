@@ -164,7 +164,7 @@ class ModelCatalog:
             default = "medium" if "medium" in efforts else next(iter(efforts), None)
         return {"supported_reasoning_levels": deepcopy(levels), "default_reasoning_level": default}
 
-    def enrich(self, catalog: dict, targets: dict, groups: dict | None = None) -> dict:
+    def enrich(self, catalog: dict, targets: dict, groups: dict | None = None, *, automatic_upstreams=None) -> dict:
         """Both OpenAI's data wrapper and Codex's models wrapper, with identical grants."""
         models = []
         by_mapping = {public_model_id(target.model): target for target in targets.values()}
@@ -177,7 +177,8 @@ class ModelCatalog:
                             "default_reasoning_level": effort_default(group)}
             else:
                 target = by_mapping.get(entry["id"])
-                upstreams = [target.model.upstream] if target else [t.model.upstream for t in by_mapping.values()]
+                upstreams = ([target.model.upstream] if target else automatic_upstreams
+                             if automatic_upstreams is not None else [t.model.upstream for t in by_mapping.values()])
                 efforts = self.common_api_efforts(upstreams)
                 metadata = self.reasoning_metadata(upstreams)
             entry.update(metadata)

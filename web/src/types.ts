@@ -29,6 +29,7 @@ export type VirtualKey = {
   key_revealable: boolean;
   provider_ids: string[];
   model_ids: string[];
+  model_bindings?: Record<string, string[]>;
   auto_enabled: boolean;
   policy_id: string | null;
   enabled: boolean;

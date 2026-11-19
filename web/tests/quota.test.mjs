@@ -495,7 +495,7 @@ test('额度加载失败不冒充零值；新建、失败保留草稿、重试�
   await secret.getByLabel('完整 API Key', { exact: true }).waitFor();
   assert.equal(writes.length, 2);
   assert.deepEqual(writes[1], { path: '/api/virtual-keys', method: 'POST', csrf: 'offline-csrf', body: {
-    name: '团队临时凭证', provider_ids: ['provider-a'], model_ids: [], auto_enabled: false, policy_id: null, enabled: true, expected_revision: 1,
+    name: '团队临时凭证', provider_ids: ['provider-a'], model_ids: [], model_bindings: {}, auto_enabled: false, policy_id: null, enabled: true, expected_revision: 1,
   } });
   await page.keyboard.press('Escape');
   assert.equal(await page.getByLabel('完整 API Key', { exact: true }).count(), 0);
@@ -765,4 +765,26 @@ test('自动优选候选用实际等级展开后精确匹配白名单，null 仍
     assert.equal(await dialog.getByRole('checkbox', { name: `${id}（超出当前服务商范围）`, exact: true }).count(), 1);
   }
   assert.deepEqual(writes, []);
+});
+
+
+test('多服务商凭证独立保存模型对应关系与自动策略', async t => {
+  const models = ['gpt', 'gemini'].map(id => ({ id, name: id, upstream: id, provider_type: 'openai', enabled: true }));
+  const { page, access, handlers, writes } = await setup(t, { credentials: true, modelConfig: true, initialModels: models, candidateIds: ['gpt'], providerWhitelist: ['gpt'] });
+  access.providers.push({...access.providers[0], id: 'b', name: 'Google 连接', model_whitelist: ['gemini']});
+  await page.reload();
+  const edit = () => page.getByRole('row').filter({hasText: '开发凭证'}).getByRole('button', {name: '编辑', exact: true}).click();
+  await edit(); const d = page.getByRole('dialog');
+  await d.getByLabel('Google 连接', {exact: true}).check();
+  await d.getByLabel('使用自动优选大模型').check();
+  await d.getByLabel('gemini · Google 连接').check();
+  await d.getByLabel('gpt · 测试服务商').check();
+  assert.equal(await d.getByLabel('gemini · 测试服务商').count(), 0);
+  handlers.set('PUT /api/virtual-keys/key-a', route => {Object.assign(access.virtual_keys[0], route.request().postDataJSON()); return route.fulfill({json:{}});});
+  await d.getByRole('button', { name: '保存', exact: true }).click();
+  await page.getByRole('status').filter({hasText:'虚拟 Key 权限已更新'}).waitFor();
+  assert.deepEqual(writes.at(-1).body.model_bindings, {gpt:['provider-a'],gemini:['b']});
+  await edit(); assert.ok(await d.getByLabel('gemini · Google 连接').isChecked());
+  await d.getByLabel('Google 连接', {exact:true}).uncheck();
+  assert.equal(await d.getByLabel('gemini · Google 连接').count(), 0);
 });

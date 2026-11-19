@@ -1185,10 +1185,13 @@ async def list_models(request: Request, policy: str | None = None) -> dict[str, 
         config, _, snapshot, key = _virtual_context(request)
         if policy is not None and (not key["auto_enabled"] or policy != key["policy_id"]):
             raise HTTPException(403, "虚拟 Key 未授权此路由策略")
-        targets = permitted_targets(config, snapshot, key)
+        targets = permitted_targets(config, snapshot, key, directory=True)
         families = effort_families(config)
         groups = effort_groups(families, targets)
-        return _model_catalog().enrich(virtual_catalog(config, key, targets, groups, families), targets, groups)
+        policy = next((p for p in config.policies if key["auto_enabled"] and p.id == key["policy_id"]), None)
+        automatic_upstreams = [m.upstream for m in config.models if policy and m.id in policy.allowed_models]
+        return _model_catalog().enrich(virtual_catalog(config, key, targets, groups, families), targets, groups,
+                                       automatic_upstreams=automatic_upstreams)
     SECURITY.proxy_context(request)
     config, _ = _config_snapshot()
     selected = resolve_policy(config, policy)
@@ -1448,7 +1451,7 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
     automatic = payload.model == AUTOMATIC_MODEL
     if payload.policy is not None and (not key["auto_enabled"] or payload.policy != key["policy_id"]):
         raise HTTPException(403, "虚拟 Key 未授权此路由策略")
-    targets = permitted_targets(config, snapshot, key)
+    targets = permitted_targets(config, snapshot, key, directory=not automatic)
     models = {target.model.id: target.model for target in targets.values()}
     policy = None
     if automatic:

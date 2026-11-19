@@ -90,6 +90,7 @@ class KeyFields(Input):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     provider_ids: list[str] | None = Field(default=None, min_length=1)
     model_ids: list[str] | None = None
+    model_bindings: dict[str, list[str]] | None = None
     auto_enabled: StrictBool | None = None
     policy_id: str | None = None
     enabled: StrictBool | None = None

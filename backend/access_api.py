@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
-from backend.access_runtime import permitted_models, validate_references
+from backend.access_runtime import permitted_models, provider_allows, validate_references
 from backend.access_store import AccessStoreError
 
 
@@ -16,6 +16,12 @@ def access_validator(config, method, identity):
                if identity is not None else proposed["virtual_keys"][-1])
         if not key["enabled"]:
             return
+        models = {m.id: m for m in config.models}
+        providers = {p["id"]: p for p in proposed["providers"]}
+        for mid, ids in key.get("model_bindings", {}).items():
+            if not models[mid].enabled or any(not providers[pid]["enabled"] or not providers[pid].get("api_key")
+                    or not provider_allows(models[mid], providers[pid]) for pid in ids):
+                raise HTTPException(422, "勾选的模型与服务商组合不可用，请检查状态和白名单")
         ids = (next(policy.allowed_models for policy in config.policies if policy.id == key["policy_id"])
                if key["auto_enabled"] else [])
         if key["auto_enabled"] and not set(ids) <= permitted_models(config, proposed, key).keys():

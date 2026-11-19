@@ -9,9 +9,9 @@ import { KeyEditor, type Write } from "./QuotaManagement";
 
 const EMPTY: AccessSnapshot = { revision: 0, providers: [], virtual_keys: [] };
 type ProviderDraft = { name: string; type: "openai"; base_url: string; api_key: string; model_whitelist: string[]; enabled: boolean; clear_api_key: boolean };
-type KeyDraft = { name: string; provider_ids: string[]; model_ids: string[]; auto_enabled: boolean; policy_id: string | null; enabled: boolean };
+type KeyDraft = { name: string; provider_ids: string[]; model_ids: string[]; model_bindings: Record<string, string[]>; auto_enabled: boolean; policy_id: string | null; enabled: boolean };
 const newProvider = (): ProviderDraft => ({ name: "", type: "openai", base_url: "", api_key: "", model_whitelist: [], enabled: true, clear_api_key: false });
-const newKey = (): KeyDraft => ({ name: "", provider_ids: [], model_ids: [], auto_enabled: false, policy_id: null, enabled: true });
+const newKey = (): KeyDraft => ({ name: "", provider_ids: [], model_ids: [], model_bindings: {}, auto_enabled: false, policy_id: null, enabled: true });
 function toggle(values: string[], value: string) { return values.includes(value) ? values.filter((item) => item !== value) : [...values, value]; }
 function providerVisible(provider: Provider, model: Model) {
   return provider.type === model.provider_type && !!model.upstream && provider.enabled && provider.api_key_configured;
@@ -30,8 +30,8 @@ function KeyGuide({ item, data, config, os, setOs, close }: { item: VirtualKey; 
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const [copyError, setCopyError] = useState("");
-  const availableModels = config.models.filter((m) => item.model_ids.includes(m.id) && m.enabled &&
-    data.providers.some((p) => item.provider_ids.includes(p.id) && providerAllows(p, m)));
+  const availableModels = config.models.filter((m) => (item.model_ids.includes(m.id) || item.model_bindings?.[m.id]) && m.enabled &&
+    data.providers.some((p) => item.provider_ids.includes(p.id) && (!item.model_bindings?.[m.id] || item.model_bindings[m.id].includes(p.id)) && providerAllows(p, m)));
   const [manualModel, setManualModel] = useState("");
   const [modelChoice, setModelChoice] = useState(availableModels[0]?.id ?? "");
   const selectedModel = availableModels.find((m) => m.id === modelChoice);
@@ -253,15 +253,33 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
   }
   function startKey(item?: VirtualKey) {
     setSelected(item?.id ?? "new"); setSecret(""); setCopied(false); setError(""); setMessage("");
-    setKeyDraft(item ? { name: item.name, provider_ids: [...item.provider_ids], model_ids: [...item.model_ids], auto_enabled: item.auto_enabled, policy_id: item.policy_id, enabled: item.enabled } : newKey());
+    setKeyDraft(item ? { name: item.name, provider_ids: [...item.provider_ids], model_ids: [...item.model_ids], model_bindings: item.model_bindings ?? {}, auto_enabled: item.auto_enabled, policy_id: item.policy_id, enabled: item.enabled } : newKey());
   }
   const selectedPolicy = config.policies.find((item) => item.id === keyDraft.policy_id);
-  const selectedModels = keyDraft.auto_enabled ? config.models.filter((item) => selectedPolicy?.allowed_models.includes(item.id)) : config.models.filter((item) => keyDraft.model_ids.includes(item.id));
-  const availableModels = config.models.filter((item) => item.id !== "auto" && item.enabled && data.providers.some((p) => keyDraft.provider_ids.includes(p.id) && (keyDraft.auto_enabled ? providerAllows(p, item) : providerVisible(p, item))));
-  const previewModels = selectedModels.filter((item) => availableModels.some((model) => model.id === item.id))
-    .map((item) => ({ id: item.id, name: modelLabel(item) }));
-  const invalidCandidates = keyDraft.auto_enabled ? selectedModels.filter((item) => !availableModels.some((allowed) => allowed.id === item.id)) : [];
-  const policyIncomplete = !!selectedPolicy && selectedModels.length !== selectedPolicy.allowed_models.length;
+  const selectedModels = config.models.filter(m => selectedPolicy?.allowed_models.includes(m.id));
+  const selectedProviders = keyDraft.provider_ids.flatMap(id => data.providers.filter(p => p.id === id));
+  const eligible = (model: Model) => selectedProviders.filter(p => model.enabled && providerAllows(p, model));
+  const checkedProviders = (model: Model) => keyDraft.model_bindings[model.id] ??
+    (keyDraft.model_ids.includes(model.id) ? eligible(model).map(p => p.id) : []);
+  const reachable = (model: Model) => eligible(model).some(p => !keyDraft.model_bindings[model.id] || checkedProviders(model).includes(p.id));
+  const invalidCandidates = keyDraft.auto_enabled ? selectedModels.filter(m => !reachable(m)) : [];
+  const policyIncomplete = keyDraft.auto_enabled && !!selectedPolicy && selectedModels.length !== selectedPolicy.allowed_models.length;
+  const previewModels = config.models.filter(m => (keyDraft.auto_enabled && selectedModels.includes(m) && reachable(m)) ||
+    (keyDraft.model_bindings[m.id] && reachable(m)) || (!keyDraft.auto_enabled && keyDraft.model_ids.includes(m.id) && m.enabled && selectedProviders.some(p => providerVisible(p, m))))
+    .map(m => ({id: m.id, name: modelLabel(m)}));
+  function togglePair(model: Model, providerId: string) {
+    const ids = toggle(checkedProviders(model), providerId);
+    const model_bindings = { ...keyDraft.model_bindings };
+    if (ids.length) model_bindings[model.id] = ids; else delete model_bindings[model.id];
+    setKeyDraft({...keyDraft, model_ids: keyDraft.model_ids.filter(id => id !== model.id), model_bindings});
+  }
+  function toggleProvider(id: string) {
+    const provider_ids = toggle(keyDraft.provider_ids, id);
+    const model_bindings = Object.fromEntries(Object.entries(keyDraft.model_bindings)
+      .map(([mid, providers]): [string, string[]] => [mid, providers.filter(p => provider_ids.includes(p))])
+      .filter(([, providers]) => providers.length));
+    setKeyDraft({...keyDraft, provider_ids, model_bindings});
+  }
   function fail(err: unknown) {
     if (err instanceof ApiError && [409, 412, 428].includes(err.status)) setConflict(true);
     setError((err as Error).message);
@@ -399,10 +417,21 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
           {virtualKey && (virtualKey.key_revealable ? <button type="button" disabled={busy} onClick={() => secret ? setSecret("") : void revealKey()}><Eye size={14} />{secret ? "隐藏 API Key" : "查看 API Key"}</button> : <p className="muted">此旧 Key 仅保存摘要，无法查看完整值。原 Key 仍可使用；如需可查看的 Key，请另行生成。</p>)}
           {secret && secretPanel}
           <div className="access-fields"><label>Key 名称<input autoFocus aria-label="Key 名称" value={keyDraft.name} maxLength={80} onChange={(e) => setKeyDraft({ ...keyDraft, name: e.target.value })} placeholder="例如：个人 Codex" /></label></div>
-          <fieldset className="access-choice"><legend>允许的服务商</legend><div className="access-checkbox-list">{data.providers.map((item) => <label key={item.id}><input type="checkbox" checked={keyDraft.provider_ids.includes(item.id)} disabled={(!item.enabled || !item.api_key_configured) && !keyDraft.provider_ids.includes(item.id)} onChange={() => setKeyDraft({ ...keyDraft, provider_ids: toggle(keyDraft.provider_ids, item.id) })} />{item.name}{!item.enabled ? "（已停用）" : !item.api_key_configured ? "（未配置 Key）" : ""}</label>)}</div>{!data.providers.length && <p className="muted">请先在“上游服务商”中添加连接。</p>}</fieldset>
+          <fieldset className="access-choice"><legend>允许的服务商</legend><div className="access-checkbox-list">{data.providers.map((item) => <label key={item.id}><input type="checkbox" checked={keyDraft.provider_ids.includes(item.id)} disabled={(!item.enabled || !item.api_key_configured) && !keyDraft.provider_ids.includes(item.id)} onChange={() => toggleProvider(item.id)} />{item.name}{!item.enabled ? "（已停用）" : !item.api_key_configured ? "（未配置 Key）" : ""}</label>)}</div>{!data.providers.length && <p className="muted">请先在“上游服务商”中添加连接。</p>}</fieldset>
           <label className="checkbox-label access-enabled"><input type="checkbox" checked={keyDraft.auto_enabled} onChange={(e) => setKeyDraft({ ...keyDraft, auto_enabled: e.target.checked, policy_id: e.target.checked ? keyDraft.policy_id ?? config.default_policy : null })} />使用自动优选大模型</label>
           {keyDraft.auto_enabled && <div className="access-fields"><label>路由策略名称<select aria-label="路由策略名称" value={keyDraft.policy_id ?? ""} onChange={(e) => setKeyDraft({ ...keyDraft, policy_id: e.target.value })}><option value="">选择路由策略</option>{config.policies.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><small>自动优选跟随策略候选；直接请求以已选服务商白名单为准。</small></label></div>}
-          <fieldset className="access-choice"><legend>{keyDraft.auto_enabled ? "策略候选模型（跟随策略）" : "显示在模型列表中的模型"}</legend>{!keyDraft.auto_enabled && <p className="muted">此选择只控制 /v1/models 的展示。客户端直接请求的模型由已选服务商和其模型白名单决定；未配置白名单时允许任意上游模型名。</p>}<div className="access-checkbox-list">{(keyDraft.auto_enabled ? selectedModels : availableModels).map((item) => <label key={item.id}><input type="checkbox" checked={keyDraft.auto_enabled || keyDraft.model_ids.includes(item.id)} disabled={keyDraft.auto_enabled} onChange={() => setKeyDraft({ ...keyDraft, model_ids: toggle(keyDraft.model_ids, item.id) })} />{modelLabel(item, data.providers)}{invalidCandidates.some((invalid) => invalid.id === item.id) ? "（超出当前服务商范围）" : ""}</label>)}</div>{!(keyDraft.auto_enabled ? selectedModels : availableModels).length && <p className="muted">{keyDraft.auto_enabled ? "请选择包含可用模型的路由策略。" : "当前没有可显示的模型映射；客户端仍可按上游白名单直接提交模型名。"}</p>}</fieldset>
+          {keyDraft.auto_enabled && <fieldset className="access-choice"><legend>策略候选模型（跟随策略）</legend>
+            <div className="access-checkbox-list">{selectedModels.map(m => <label key={m.id}><input type="checkbox" checked disabled />{modelLabel(m)}{!reachable(m) ? "（超出当前服务商范围）" : ""}</label>)}</div>
+          </fieldset>}
+          <fieldset className="access-choice"><legend>显示在模型列表中的模型</legend>
+            <p className="muted">勾选模型及其服务商。客户端只显示模型名；同一模型勾选多家时，按本 Key 的服务商顺序选择。此处不会增加自动优选的策略候选。</p>
+            <div className="access-checkbox-list">{config.models.filter(m => m.id !== "auto").flatMap(m => selectedProviders.filter(p =>
+              (m.enabled && providerAllows(p, m)) || keyDraft.model_bindings[m.id]?.includes(p.id)).map(p =>
+              <label key={`${m.id}:${p.id}`}><input type="checkbox" checked={checkedProviders(m).includes(p.id)} onChange={() => togglePair(m, p.id)} />
+                {modelLabel(m)} · {p.name}{!m.enabled || !providerAllows(p, m) ? "（已不可用）" : ""}</label>))}
+              {config.models.filter(m => keyDraft.model_ids.includes(m.id) && !eligible(m).length).map(m => <label key={m.id}><input type="checkbox" checked onChange={() => setKeyDraft({...keyDraft, model_ids: keyDraft.model_ids.filter(id => id !== m.id)})} />{modelLabel(m)}（旧目录项，无可用连接）</label>)}
+            </div>{!selectedProviders.length && <p className="muted">请先选择服务商。</p>}
+          </fieldset>
           {(invalidCandidates.length > 0 || policyIncomplete) && <p className="error" role="alert">策略候选未全部包含在已选服务商的可用模型中，无法保存。</p>}
           <div className="model-list-preview"><h3>客户端模型列表预览</h3><ul>{keyDraft.auto_enabled && selectedPolicy && !invalidCandidates.length && !policyIncomplete && <li>自动优选</li>}{previewModels.map((item) => <li key={item.id}>{item.name}</li>)}</ul>{!previewModels.length && <p className="muted">目录目前为空；直接请求仍可使用已选服务商白名单允许的上游模型名。</p>}</div>
           <label className="checkbox-label access-enabled"><input type="checkbox" checked={keyDraft.enabled} onChange={(e) => setKeyDraft({ ...keyDraft, enabled: e.target.checked })} />启用此 Key</label>
@@ -531,7 +560,7 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
     setBatchOpen(false);
   }
   function references(id: string) {
-    return [...config.policies.filter((item) => item.allowed_models.includes(id)).map((item) => `策略「${item.name}」`), ...(access?.virtual_keys.filter((item) => !item.auto_enabled && item.model_ids.includes(id)).map((item) => `Key「${item.name}」`) ?? [])];
+    return [...config.policies.filter((item) => item.allowed_models.includes(id)).map((item) => `策略「${item.name}」`), ...(access?.virtual_keys.filter((item) => item.model_bindings?.[id]?.length || (!item.auto_enabled && item.model_ids.includes(id))).map((item) => `Key「${item.name}」`) ?? [])];
   }
   return <section className="panel settings-panel model-mapping-panel">
     <div className="section-heading"><h2>客户端模型 → 上游模型</h2><div className="mapping-actions"><button onClick={add}><Plus size={14} />手动添加</button><button onClick={() => { setBatchOpen(true); setCatalog(null); setSelectedModels([]); setBatchError(""); setQuery(""); setMaker("全部"); }}><Plus size={14} />从上游批量添加</button></div></div>
