@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from backend import quota_pricing as pricing
+from backend.access_runtime import mapping_upstream
 from backend.access_store import AccessStoreError
 from backend.quota import QuotaError
 from backend.price_feed import display_prices
@@ -113,10 +114,12 @@ def build_router(main):
 
     def coverage(doc, key_rows):
         config, _ = main._config_snapshot()
-        targets = {m.upstream for m in config.models if m.enabled and m.upstream}
         active_policies = {k['policy_id'] for k in key_rows.values() if k['enabled'] and k['auto_enabled']}
         automatic = {mid for p in config.policies if p.id in active_policies for mid in p.allowed_models}
-        required = {m.upstream for m in config.models if m.id in automatic and m.upstream}
+        mapped = {m.id: {mapping_upstream(m, effort) for effort in m.upstream_efforts or (None,)}
+                  for m in config.models if m.enabled and m.upstream}
+        targets = {name for names in mapped.values() for name in names}
+        required = {name for mid in automatic for name in mapped.get(mid, ())}
 
         def has_rate(model):
             try:

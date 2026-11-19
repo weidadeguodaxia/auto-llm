@@ -88,6 +88,38 @@ class AutomaticContinuationTests(AccessApiFixture):
         self.assertEqual([json.loads(r.content)["model"] for r in self.calls], [base + "-high"] * 2)
         self.assertTrue(all(r.url.host == "beta.example.test" for r in self.calls))
 
+    async def test_single_mapping_keeps_real_variant_through_direct_and_automatic_tool_turns(self):
+        await self.setup_auto()
+        base = "gemini-4-neon"
+        self.config.models.append(main.DemoModel(id="neon", name=base, upstream=base,
+                                  upstream_efforts=["medium", "high"], description="fixture"))
+        self.access.update_provider("alpha", {"model_whitelist": [base, base + "-medium", "up-a-sol", "up-a-luna"]},
+                                    self.access.revision)
+        self.access.update_provider("beta", {"model_whitelist": [base + "-high", "up-b-sol"]}, self.access.revision)
+        policy = self.config.policies[1]
+        policy.allowed_models = ["neon"]
+        policy.final_default = "neon"
+        policy.tier_models = dict.fromkeys(policy.tier_models, "neon")
+        providers = ["alpha", "beta"]
+        direct = (await self.make_key(providers=providers, models=["neon"]))["api_key"]
+        auto = (await self.make_key(providers=providers, auto=True, policy=policy.id))["api_key"]
+        with patch.object(self.proxy, 'transport', httpx.MockTransport(self.tool_upstream)):
+            for key, name, stream in ((direct, base, True), (auto, "自动优选", False)):
+                first = await self.post(key, {"model": name, "input": self.first, "stream": stream,
+                                              "reasoning": {"effort": "high", "summary": "auto"}})
+                self.assertEqual(first.status_code, 200, first.text)
+                output = {**self.output[0], "call_id": self.responses[-1]["call_id"]}
+                continuation = {"model": name, "input": self.first + [output]}
+                resumed = await self.post(key, {**continuation, "stream": not stream})
+                self.assertEqual(resumed.status_code, 200, resumed.text)
+                changed = await self.post(key, {**continuation, "reasoning": {"effort": "medium"}})
+                self.assertEqual(changed.status_code, 409, changed.text)
+        sent = [json.loads(r.content) for r in self.calls]
+        self.assertEqual([r["model"] for r in sent], [base + "-high"] * 4)
+        self.assertEqual([r.get("reasoning") for r in sent], [{"summary": "auto"}, None] * 2)
+        self.assertTrue(all(r.url.host == "beta.example.test" for r in self.calls))
+        self.classify.assert_awaited_once()
+
     async def test_stream_and_nonstream_repeated_tools_keep_original_route_without_reclassification(self):
         await self.setup_auto()
         with patch.object(self.proxy, 'transport', httpx.MockTransport(self.tool_upstream)):

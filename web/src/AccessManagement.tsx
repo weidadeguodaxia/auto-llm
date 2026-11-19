@@ -17,7 +17,11 @@ function providerVisible(provider: Provider, model: Model) {
   return provider.type === model.provider_type && !!model.upstream && provider.enabled && provider.api_key_configured;
 }
 export function providerAllows(provider: Provider, model: Model) {
-  return providerVisible(provider, model) && (provider.model_whitelist.length === 0 || provider.model_whitelist.includes(model.upstream!));
+  if (!providerVisible(provider, model)) return false;
+  if (!provider.model_whitelist.length) return true;
+  return model.upstream_efforts?.length
+    ? model.upstream_efforts.some(effort => provider.model_whitelist.includes(`${model.upstream}-${effort}`))
+    : provider.model_whitelist.includes(model.upstream!);
 }
 
 function KeyGuide({ item, data, config, os, setOs, close }: { item: VirtualKey; data: AccessSnapshot; config: Config; os: "macOS" | "Windows" | "Linux"; setOs: (os: "macOS" | "Windows" | "Linux") => void; close: () => void }) {
@@ -451,6 +455,20 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
       else { setReference(null); setReferenceError(true); }
     } catch (error) { setBatchError((error as Error).message); } finally { setBatchBusy(false); }
   }
+  // Only collapse explicitly known base/effort pairs. Other IDs, including
+  // longer IDs that merely contain an effort token, remain exact models.
+  const catalogGroups = useMemo(() => {
+    const groups = new Map<string, string[]>();
+    for (const id of catalog ?? []) {
+      const base = id.startsWith("gemini-") ? geminiBaseModelId(id) : null;
+      const name = base ?? id;
+      const efforts = groups.get(name) ?? [];
+      if (base) efforts.push(id.slice(base.length + 1));
+      groups.set(name, efforts);
+    }
+    return groups;
+  }, [catalog]);
+  const catalogModels = useMemo(() => [...catalogGroups.keys()].sort(), [catalogGroups]);
   const models = config.models.filter((item) => item.id !== "auto" && item.provider_type === "openai");
   const options = [...new Set([
     ...(access?.providers.filter((item) => item.type === "openai").flatMap((item) => item.model_whitelist) ?? []),
@@ -464,12 +482,17 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
     onChange({ ...config, models: [...config.models, { id, name: "", provider_type: "openai", upstream: "", enabled: true, description: "" }] });
   }
   const existingNames = new Set(models.map(model => model.name || model.id));
-  const available = (catalog ?? []).filter(id => id.length <= 120 && id.trim() === id && !existingNames.has(id) && !config.models.some(model => model.id === id) && id !== "自动优选" && id !== "auto");
-  const filtered = (catalog ?? []).filter(id => (!query.trim() || id.toLowerCase().includes(query.trim().toLowerCase())) && (maker === "全部" || modelMaker(id) === maker));
-  const makerOptions = [...new Set((catalog ?? []).map(modelMaker))].sort();
+  const existingIds = new Set(config.models.map(model => model.id));
+  const exists = (id: string) => existingNames.has(id) || existingIds.has(id);
+  const available = catalogModels.filter(id => id.length <= 120 && id.trim() === id && !exists(id) && id !== "自动优选" && id !== "auto");
+  const filtered = catalogModels.filter(id => (!query.trim() || id.toLowerCase().includes(query.trim().toLowerCase())) && (maker === "全部" || modelMaker(id) === maker));
+  const makerOptions = [...new Set(catalogModels.map(modelMaker))].sort();
   function addSelected() {
     const valid = selectedModels.filter(id => available.includes(id));
-    const additions: Model[] = valid.map(name => ({ id: `m-${Array.from(crypto.getRandomValues(new Uint8Array(6)), byte => byte.toString(16).padStart(2, "0")).join("")}`, name, provider_type: "openai", upstream: name, enabled: true, description: name }));
+    const additions: Model[] = valid.map(name => {
+      const efforts = catalogGroups.get(name);
+      return { id: `m-${Array.from(crypto.getRandomValues(new Uint8Array(6)), byte => byte.toString(16).padStart(2, "0")).join("")}`, name, provider_type: "openai", upstream: name, enabled: true, description: name, ...(efforts?.length ? { upstream_efforts: efforts } : {}) };
+    });
     onChange({ ...config, models: [...config.models, ...additions] });
     setBatchOpen(false);
   }
@@ -484,8 +507,11 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
       {batchError && <p className="error" role="alert">{batchError}</p>}
       {referenceError && <p className="error" role="alert">费率参考目录读取失败，厂商暂无法匹配，仍可选择模型。</p>}
       {catalog && <><div className="mapping-batch-fields"><label>搜索模型<input value={query} onChange={e => setQuery(e.target.value)} placeholder="输入模型名称" /></label><label>模型厂商<select value={maker} onChange={e => setMaker(e.target.value)}><option>全部</option>{makerOptions.map(value => <option key={value}>{value}</option>)}</select></label></div>
-        <div className="mapping-batch-summary"><span>已选 {selectedModels.length} 个 · 共 {catalog.length} 个</span><button type="button" onClick={() => setSelectedModels(old => [...new Set([...old, ...filtered.filter(id => available.includes(id))])])}>选择筛选结果</button><button type="button" onClick={() => setSelectedModels([])}>清空选择</button></div>
-        <div className="access-checkbox-list mapping-batch-list">{filtered.map(id => <label key={id}><input type="checkbox" checked={selectedModels.includes(id)} disabled={!available.includes(id)} onChange={() => setSelectedModels(old => toggle(old, id))} /><span>{id} <small className="muted">· {modelMaker(id)}{existingNames.has(id) ? " · 客户端名称已存在" : !available.includes(id) ? " · 名称不符合配置要求" : ""}</small></span></label>)}</div>
+        <div className="mapping-batch-summary"><span>已选 {selectedModels.length} 个 · 共 {catalogModels.length} 个</span><button type="button" onClick={() => setSelectedModels(old => [...new Set([...old, ...filtered.filter(id => available.includes(id))])])}>选择筛选结果</button><button type="button" onClick={() => setSelectedModels([])}>清空选择</button></div>
+        <div className="access-checkbox-list mapping-batch-list">{filtered.map(id => {
+          const efforts = catalogGroups.get(id);
+          return <label key={id}><input type="checkbox" checked={selectedModels.includes(id)} disabled={!available.includes(id)} onChange={() => setSelectedModels(old => toggle(old, id))} /><span>{id} <small className="muted">· {modelMaker(id)}{efforts?.length ? ` · 可用等级：${efforts.join("、")}` : ""}{exists(id) ? " · 映射已存在，请编辑或删除后重建，不会覆盖" : !available.includes(id) ? " · 名称不符合配置要求" : ""}</small></span></label>;
+        })}</div>
         {!filtered.length && <p className="muted">没有符合条件的模型。</p>}</>}
       <div className="access-form-actions"><button type="button" disabled={batchBusy} onClick={() => setBatchOpen(false)}>取消</button><button type="button" className="primary-button" disabled={batchBusy || !selectedModels.length} onClick={addSelected}>添加所选模型</button></div>
       <p className="muted">添加后，客户端模型名、上游模型名及说明默认相同；请检查并点击页面上的“保存配置”生效。</p>
@@ -501,7 +527,9 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
       const refs = references(item.id);
       return <tr key={item.id}>
         <td><input aria-label={`${item.id} 客户端模型名`} value={item.name ?? item.id} maxLength={120} placeholder="auto-sol" onChange={(e) => update(item.id, { name: e.target.value })} /></td>
-        <td><input aria-label={`${item.id} 上游模型名`} value={item.upstream ?? ""} list="mapping-upstream-models" maxLength={120} placeholder="gpt-6.1-sol" onChange={(e) => update(item.id, { upstream: e.target.value })} /></td>
+        <td><input aria-label={`${item.id} 上游模型名`} value={item.upstream ?? ""} list="mapping-upstream-models" maxLength={120} placeholder="gpt-6.1-sol" onChange={(e) => {
+          if (e.target.value !== (item.upstream ?? "")) update(item.id, { upstream: e.target.value, upstream_efforts: null });
+        }} /></td>
         <td><input aria-label={`${item.id} 说明`} value={item.description} maxLength={200} onChange={(e) => update(item.id, { description: e.target.value })} /></td>
         <td><span className="mapping-reference" title={refs.length ? `被${refs.join("、")}引用；删除或停用前需先解除引用。` : undefined}>{refs.length ? refs.join("、") : "—"}</span></td>
         <td className="mapping-enabled"><input aria-label={`${item.id} 启用映射`} type="checkbox" checked={item.enabled} onChange={(e) => update(item.id, { enabled: e.target.checked })} /></td>

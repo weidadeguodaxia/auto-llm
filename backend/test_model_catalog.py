@@ -170,6 +170,65 @@ class CatalogApiTests(AccessApiFixture):
         self.assertNotIn("synthetic-provider-alpha-secret", response.text)
         self.assertEqual(self.calls, [])
 
+    async def test_imported_base_mapping_persists_and_routes_only_real_authorized_variants(self):
+        base = "gemini-4-neon"
+        alpha = self.access.snapshot()["providers"][0]
+        self.access.update_provider("alpha", {"model_whitelist": [*alpha["model_whitelist"], base, base + "-high"]},
+                                    self.access.revision)
+        self.access.update_provider("beta", {"model_whitelist": [base + "-low", base + "-xhigh"]}, self.access.revision)
+        await self.login()
+        initial = await self.client.get("/api/config")
+        config = initial.json()
+        config["models"].append({"id": "neon", "name": base, "upstream": base, "description": base,
+                                 "upstream_efforts": ["low", "high"]})
+        saved = await self.client.put("/api/config", json=config,
+                                      headers={**self.write_headers, "If-Match": initial.headers["etag"]})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        reloaded = (await self.client.get("/api/config")).json()
+        self.assertEqual(reloaded["models"][-1]["upstream_efforts"], ["low", "high"])
+
+        key = (await self.make_key(providers=["alpha", "beta"], models=["neon"]))["api_key"]
+        catalog = (await self.models(key)).json()
+        self.assertEqual([entry["id"] for entry in catalog["data"]], [base])
+        self.assertEqual([entry["slug"] for entry in catalog["models"]], [base])
+        self.assertEqual(catalog["data"][0]["api_supported_reasoning_efforts"], ["low", "high"])
+        self.assertEqual(catalog["models"][0]["default_reasoning_level"], "low")
+        self.assertEqual(self.calls, [])
+        for alias, effort, host, upstream_effort in (
+            (base, "high", "alpha", "high"),
+            (base, "low", "beta", "low"),
+            (base, None, "beta", "low"),
+            ("neon", "low", "beta", "low"),
+            ("alpha--neon", None, "alpha", "high"),
+        ):
+            result = await self.post(key, {"model": alias, "input": "fixture",
+                                          "reasoning": {"effort": effort, "summary": "auto"}})
+            self.assertEqual(result.status_code, 200, result.text)
+            sent = self.calls[-1]
+            self.assertEqual(sent.url.host, host + ".example.test")
+            self.assertEqual(json.loads(sent.content)["model"], base + "-" + upstream_effort)
+            self.assertEqual(json.loads(sent.content)["reasoning"], {"summary": "auto"})
+
+        only_alpha = (await self.make_key(providers=["alpha"], models=["neon"]))["api_key"]
+        self.assertEqual((await self.models(only_alpha)).json()["data"][0]["api_supported_reasoning_efforts"], ["high"])
+        for token, effort, status in ((key, "xhigh", 400), (only_alpha, "low", 403)):
+            result = await self.post(token, {"model": base, "input": "fixture", "reasoning": {"effort": effort}})
+            self.assertEqual(result.status_code, status, result.text)
+        self.access.update_provider("alpha", {"model_whitelist": [base]}, self.access.revision)
+        self.assertEqual((await self.models(only_alpha)).json()["data"], [])
+        result = await self.post(only_alpha, {"model": base, "input": "fixture"})
+        self.assertEqual(result.status_code, 403, result.text)
+        self.assertEqual(len(self.calls), 5)
+
+    def test_imported_efforts_require_a_known_base_and_unique_valid_levels(self):
+        for upstream, efforts in (
+            ("gemini-4-neon", []), ("gemini-4-neon", ["high", "high"]),
+            ("gemini-4-neon-high", ["high"]), ("gemini-4-argon", ["xhigh"]),
+            ("gemini-4-hydrogen-tiered", ["xhigh"]), (None, ["medium"]),
+        ):
+            with self.subTest(upstream=upstream, efforts=efforts), self.assertRaises(ValueError):
+                main.DemoModel(id="fixture", upstream=upstream, upstream_efforts=efforts, description="fixture")
+
     async def test_gemini_effort_variants_are_grouped_and_round_trip_to_upstream(self):
         for effort in ("low", "medium", "high"):
             self.config.models.append(main.DemoModel(

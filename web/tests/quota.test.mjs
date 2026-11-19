@@ -24,12 +24,12 @@ const key = { key_id: keyId, key_name: '甲', plan_id: null, effective_plan_id: 
 } };
 const initial = { plans: [plan], keys: [key, { ...key, key_id: 'key-b', key_name: '乙' }], rates: [], enabled: false, has_usable_rate: false,
   missing_models: ['candidate', 'unused'], required_missing_models: ['candidate'], official_prices: { synced_at: null, models: {} } };
-async function setup(t, { width = 1100, credentials = false, clock, mode = 'managed', modelConfig = false } = {}) {
+async function setup(t, { width = 1100, credentials = false, clock, mode = 'managed', modelConfig = false, initialModels = [], candidateIds = [], providerWhitelist = [] } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 900 }, serviceWorkers: 'block' });
   page.setDefaultTimeout(4500);
   const errors = [], writes = [], reads = [], data = structuredClone(initial);
   const handlers = new Map();
-  const access = { revision: 1, providers: credentials ? [{ id: 'provider-a', name: '测试服务商', type: 'openai', base_url: 'https://synthetic.invalid/v1', enabled: true, api_key_configured: true, model_whitelist: [] }] : [], virtual_keys: credentials ? [
+  const access = { revision: 1, providers: credentials ? [{ id: 'provider-a', name: '测试服务商', type: 'openai', base_url: 'https://synthetic.invalid/v1', enabled: true, api_key_configured: true, model_whitelist: providerWhitelist }] : [], virtual_keys: credentials ? [
     { id: 'key-a', name: '开发凭证', provider_ids: ['provider-a'], model_ids: [], enabled: true, auto_enabled: false, policy_id: null, key_revealable: true, key_prefix: 'sk-local-', key_suffix: 'abcd' },
     { id: 'key-b', name: '测试凭证', provider_ids: ['provider-a'], model_ids: [], enabled: false, auto_enabled: false, policy_id: null, key_revealable: false, key_prefix: 'sk-old-' },
   ] : [] };
@@ -48,7 +48,7 @@ async function setup(t, { width = 1100, credentials = false, clock, mode = 'mana
     } else reads.push(path);
     if (handlers.has(req.method() + ' ' + path)) return handlers.get(req.method() + ' ' + path)(route);
     const fixtures = { '/api/auth/status': { mode, configured: true, authenticated: true, csrf_token: 'offline-csrf' },
-      '/api/config': modelConfig ? { default_policy: 'test', policies: [{ id: 'test', name: '测试', allowed_models: [], tier_models: {}, upstream_overrides: {}, final_default: '', description: '' }], models: [], rubric: { version: '1', tiers: {} }, fallback: {} } : { default_policy: '', policies: [], models: [] }, '/api/config/revisions': {}, '/api/decision-settings': {},
+      '/api/config': modelConfig ? { default_policy: 'test', policies: [{ id: 'test', name: '测试', allowed_models: candidateIds, tier_models: {}, upstream_overrides: {}, final_default: '', description: '' }], models: initialModels, rubric: { version: '1', tiers: {} }, fallback: {} } : { default_policy: '', policies: [], models: [] }, '/api/config/revisions': {}, '/api/decision-settings': {},
       '/api/access': access, '/api/quota': data };
     if (req.method() === 'GET' && Object.hasOwn(fixtures, path)) return route.fulfill({ json: fixtures[path] });
     errors.push('unexpected API: ' + req.method() + ' ' + path); return route.fulfill({ status: 500, json: {} });
@@ -580,7 +580,7 @@ test('模型名单从上游批量添加，按费率参考匹配厂商且不自�
   assert.match(await dialog.getByText('alpha', { exact: false }).innerText(), /OpenAI/);
   assert.match(await dialog.getByText('conflict', { exact: false }).innerText(), /厂商冲突/);
   assert.match(await dialog.getByText('unknown', { exact: false }).innerText(), /未匹配/);
-  assert.match(await dialog.getByText('gemini-4-hydrogen-medium', { exact: false }).innerText(), /Google/);
+  assert.match(await dialog.getByText('gemini-4-hydrogen', { exact: false }).innerText(), /Google/);
   await dialog.getByLabel('模型厂商').selectOption('OpenAI');
   await dialog.getByRole('button', { name: '选择筛选结果' }).click();
   await dialog.getByLabel('模型厂商').selectOption('全部');
@@ -595,4 +595,79 @@ test('模型名单从上游批量添加，按费率参考匹配厂商且不自�
   }
   assert.deepEqual(writes.map(w => w.path), ['/api/providers/provider-a/models']);
   assert.equal(await page.getByRole('button', { name: '保存配置' }).isEnabled(), true);
+});
+
+test('批量模型合并已知思考等级，仅保存实际上游等级且不覆盖已有映射', async t => {
+  const existing = { id: 'existing', name: 'gemini-4-carbon', provider_type: 'openai', upstream: 'gemini-4-carbon', upstream_efforts: ['high'], enabled: true, description: '保留原配置' };
+  const { page, handlers, btn, writes } = await setup(t, { credentials: true, modelConfig: true, initialModels: [existing] });
+  const ids = ['gemini-4-neon', 'gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-neon-low', 'gemini-4-carbon-low', 'gemini-4-carbon-medium', 'gemini-4-argon', 'gemini-4-argon-high', 'gemini-4-hydrogen', 'gemini-4-carbon-xhigh', 'gemini-4-neon-low-preview', 'gemini-unknown-high', 'constructor-high', 'alpha'];
+  handlers.set('GET /api/model-catalog', route => route.fulfill({ status: 503, json: { detail: 'offline' } }));
+  handlers.set('POST /api/providers/provider-a/models', route => route.fulfill({ json: { data: ids.map(id => ({ id })) } }));
+  handlers.set('GET /api/quota/reference-prices', route => route.fulfill({ json: { providers: [] } }));
+  handlers.set('PUT /api/config', route => route.fulfill({ json: route.request().postDataJSON() }));
+  await page.getByRole('link', { name: '模型名单及映射', exact: true }).click();
+  await btn('从上游批量添加').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('上游服务商').selectOption('provider-a');
+  await dialog.getByRole('button', { name: '读取模型清单' }).click();
+  const neon = dialog.getByRole('checkbox', { name: /^gemini-4-neon ·/ });
+  await neon.waitFor();
+  assert.match(await neon.locator('..').innerText(), /high、low、medium、xhigh/);
+  assert.equal(await neon.count(), 1);
+  assert.equal(await dialog.getByRole('checkbox', { name: /^gemini-4-neon-low ·/ }).count(), 0);
+  const carbon = dialog.getByRole('checkbox', { name: /^gemini-4-carbon ·/ });
+  assert.equal(await carbon.isDisabled(), true);
+  assert.match(await carbon.locator('..').innerText(), /编辑或删除后重建/);
+  await dialog.getByRole('button', { name: '选择筛选结果' }).click();
+  await dialog.getByRole('button', { name: '添加所选模型' }).click();
+  assert.deepEqual(writes.map(w => w.path), ['/api/providers/provider-a/models']);
+  await btn('保存配置').click();
+  await page.getByText('配置已保存', { exact: true }).waitFor();
+  const models = writes.find(w => w.method === 'PUT' && w.path === '/api/config').body.models;
+  assert.deepEqual(models.find(m => m.id === 'existing'), existing);
+  const get = name => models.filter(m => m.name === name);
+  assert.equal(get('gemini-4-neon').length, 1);
+  assert.equal(get('gemini-4-neon')[0].upstream, 'gemini-4-neon');
+  assert.deepEqual(get('gemini-4-neon')[0].upstream_efforts, ['high', 'low', 'medium', 'xhigh']);
+  assert.deepEqual(get('gemini-4-argon')[0].upstream_efforts, ['high']);
+  for (const id of ['gemini-4-hydrogen', 'gemini-4-carbon-xhigh', 'gemini-4-neon-low-preview', 'gemini-unknown-high', 'constructor-high', 'alpha']) {
+    assert.equal(get(id).length, 1);
+    assert.equal(get(id)[0].upstream, id);
+    assert.equal(Object.hasOwn(get(id)[0], 'upstream_efforts'), false);
+  }
+
+  const [neonModel] = get('gemini-4-neon');
+  await page.getByLabel(`${neonModel.id} 说明`, { exact: true }).fill('修改说明');
+  await page.getByLabel('existing 上游模型名', { exact: true }).fill('gemini-4-carbon-high');
+  await btn('保存配置').click();
+  await page.getByText('配置已保存', { exact: true }).waitFor();
+  const edited = writes.filter(w => w.method === 'PUT' && w.path === '/api/config').at(-1).body.models;
+  assert.deepEqual(edited.find(m => m.id === neonModel.id), { ...neonModel, description: '修改说明' });
+  assert.deepEqual(edited.find(m => m.id === 'existing'), { ...existing, upstream: 'gemini-4-carbon-high', upstream_efforts: null });
+});
+
+test('自动优选候选用实际等级展开后精确匹配白名单，null 仍匹配原名', async t => {
+  const mapping = (base, efforts) => ({ id: base, name: base, upstream: base, upstream_efforts: efforts, provider_type: 'openai', enabled: true, description: '' });
+  const initialModels = [
+    mapping('gemini-4-neon', ['low', 'high']),
+    mapping('gemini-4-carbon', ['low']),
+    mapping('gemini-4-argon', ['high']),
+    mapping('gemini-4-hydrogen', ['high']),
+    mapping('exact', null),
+  ];
+  const { page, btn, writes } = await setup(t, {
+    credentials: true, modelConfig: true, initialModels, candidateIds: initialModels.map(m => m.id),
+    providerWhitelist: ['gemini-4-neon-high', 'gemini-4-carbon', 'gemini-4-argon-medium', 'gemini-4-hydrogen-high-preview', 'exact'],
+  });
+  await btn('生成 API Key').click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('checkbox', { name: '测试服务商', exact: true }).check();
+  await dialog.getByRole('checkbox', { name: '使用自动优选大模型' }).check();
+  for (const id of ['gemini-4-neon', 'exact']) {
+    assert.equal(await dialog.getByRole('checkbox', { name: id, exact: true }).count(), 1);
+  }
+  for (const id of ['gemini-4-carbon', 'gemini-4-argon', 'gemini-4-hydrogen']) {
+    assert.equal(await dialog.getByRole('checkbox', { name: `${id}（超出当前服务商范围）`, exact: true }).count(), 1);
+  }
+  assert.deepEqual(writes, []);
 });

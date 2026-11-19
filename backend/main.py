@@ -37,7 +37,8 @@ from backend.classifier_store import ClassifierConnectionStore, ClassifierStoreE
 from backend.access_store import AccessStore, AccessStoreError
 from backend.key_vault import KeyVault
 from backend.access_runtime import AUTOMATIC_MODEL, catalog as virtual_catalog
-from backend.access_runtime import effort_default, effort_families, effort_groups, permitted_targets, public_model_id, resolve_direct_target, validate_references
+from backend.access_runtime import effort_default, effort_families, effort_groups, mapping_target, mapping_upstream, model_id, permitted_targets, public_model_id, resolve_direct_target, validate_references
+from backend.gemini_efforts import valid_gemini_efforts
 from backend.usage import UsageStore, UsageMiddleware, clean
 from backend.quota import QuotaStore
 from backend.quota_runtime import RequestQuota
@@ -75,6 +76,7 @@ class DemoModel(BaseModel):
     description: str = Field(max_length=200)
     provider_type: Literal["openai"] = "openai"
     name: str | None = Field(default=None, min_length=1, max_length=120)
+    upstream_efforts: list[Literal["low", "medium", "high", "xhigh"]] | None = Field(default=None, min_length=1, max_length=4)
 
     @model_validator(mode="before")
     @classmethod
@@ -84,6 +86,12 @@ class DemoModel(BaseModel):
         if isinstance(value, dict) and "provider_id" in value:
             value = {key: item for key, item in value.items() if key != "provider_id"}
         return value
+
+    @model_validator(mode="after")
+    def valid_upstream_efforts(self) -> DemoModel:
+        if self.upstream_efforts is not None and not valid_gemini_efforts(self.upstream, self.upstream_efforts):
+            raise ValueError("思考等级必须与上游基础模型匹配且不能重复")
+        return self
 
 
 class Fallback(BaseModel):
@@ -1344,27 +1352,64 @@ def _managed_task(payload: ResponsesRequest) -> str:
     return result
 
 
-async def _resolve_effort_request(payload, request, config, snapshot, key, family, targets):
-    """Translate a published base + effort to its configured mapping; pin tool calls."""
-    reasoning = (payload.model_extra or {}).get("reasoning")
+def _requested_effort(extra):
+    reasoning = extra.get("reasoning")
     if reasoning is not None and not isinstance(reasoning, dict):
         raise HTTPException(422, "reasoning 必须为对象")
-    effort = (reasoning or {}).get("effort")
+    return (reasoning or {}).get("effort")
+
+
+def _select_effort(effort, family, usable, visible=None):
+    if not usable:
+        raise HTTPException(403, "当前服务商未授权此模型的任何思考等级")
+    if effort is None:
+        return effort_default(visible or usable)
+    if not isinstance(effort, str) or effort not in family:
+        raise UnsupportedEffort(list(usable))
+    if effort not in usable:
+        raise HTTPException(403, "当前服务商未授权此思考等级")
+    return effort
+
+
+def _bound_effort(family, binding, effort):
+    original = next((level for level, model in family.items()
+                     if model.id == binding.mapping_id and mapping_upstream(model, level) == binding.upstream), None)
+    if original is None:
+        raise HTTPException(409, "工具续轮原模型或思考等级已变化，请重新开始任务")
+    if effort is not None and effort != original:
+        raise HTTPException(409, "工具续轮不能更换思考等级")
+    return original
+
+
+def _requested_family(config, snapshot, requested_model):
+    families = effort_families(config)
+    if requested_model in families:
+        return families[requested_model], False
+    # Retain the historical ID and connection-specific aliases for explicit imports.
+    for model in config.models:
+        if model.upstream_efforts and (model.id == requested_model or any(
+                model_id(model, provider) == requested_model and model.provider_type == provider["type"]
+                for provider in snapshot["providers"])):
+            return families[public_model_id(model)], True
+    return None, False
+
+
+async def _resolve_effort_request(payload, request, config, snapshot, key, family, targets, use_alias):
+    """Translate a published base + effort to its configured mapping; pin tool calls."""
+    effort = _requested_effort(payload.model_extra or {})
     # Directory checkboxes control discovery, not direct-request authorization.
     usable = {level: target for level, model in family.items()
-              if (target := resolve_direct_target(config, snapshot, key, model.id)) is not None}
+              if (target := resolve_direct_target(config, snapshot, key,
+                                                  payload.model if use_alias else model.id, effort=level)) is not None}
     if not usable:
         raise HTTPException(403, "当前服务商未授权此模型的任何思考等级")
     scope = digest(["effort-group", payload.model, key["id"], key["key_digest"], request.headers.get("session_id", "")])
     task, outputs = turn_context(payload.input)
     binding = await CONTINUATIONS.aresolve(scope, task, outputs) if outputs else None
     if binding:
-        original = next((level for level, model in family.items() if model.id == binding.mapping_id), None)
-        if original not in usable:
-            raise HTTPException(403, "工具续轮原模型已不可用")
-        if effort is not None and effort != original:
-            raise HTTPException(409, "工具续轮不能更换思考等级")
-        requested_target = resolve_direct_target(config, snapshot, key, f"{binding.provider_id}--{binding.mapping_id}")
+        original = _bound_effort(family, binding, effort)
+        requested_target = resolve_direct_target(config, snapshot, key,
+                                                 f"{binding.provider_id}--{binding.mapping_id}", effort=original)
         if (requested_target is None or requested_target.provider["id"] != binding.provider_id or
                 requested_target.mapping_id != binding.mapping_id):
             raise HTTPException(403, "工具续轮原服务商不在当前授权范围内")
@@ -1372,14 +1417,8 @@ async def _resolve_effort_request(payload, request, config, snapshot, key, famil
                 connection_digest(requested_target.provider) != binding.connection):
             raise HTTPException(409, "工具续轮原连接已变化，请重新开始任务")
     else:
-        if effort is None:
-            visible = effort_groups({payload.model: family}, targets).get(payload.model)
-            effort = effort_default(visible or usable)
-        if not isinstance(effort, str) or effort not in family:
-            raise UnsupportedEffort(list(usable))
-        if effort not in usable:
-            raise HTTPException(403, "当前服务商未授权此思考等级")
-        requested_target = usable[effort]
+        visible = effort_groups({payload.model: family}, targets).get(payload.model, {})
+        requested_target = usable[_select_effort(effort, family, usable, visible.keys() & usable.keys())]
         binding = RouteBinding(task, scope, requested_target.provider["id"], requested_target.mapping_id,
                                requested_target.upstream_model, connection_digest(requested_target.provider))
     return requested_target, RouteCapture(CONTINUATIONS, scope, binding)
@@ -1418,10 +1457,12 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
         policy = resolve_policy(config, key["policy_id"])
         if not set(policy.allowed_models) <= models.keys():
             raise HTTPException(403, "策略候选中存在不可用或未授权模型，请检查服务商与白名单")
-    family = effort_families(config).get(payload.model) if not automatic else None
+    family, use_alias = _requested_family(config, snapshot, payload.model) if not automatic else (None, False)
+    encoded_effort = bool(family)
     route_capture = None
     if family:
-        requested_target, route_capture = await _resolve_effort_request(payload, request, config, snapshot, key, family, targets)
+        requested_target, route_capture = await _resolve_effort_request(payload, request, config, snapshot, key,
+                                                                       family, targets, use_alias)
     else:
         requested_target = None if automatic else resolve_direct_target(config, snapshot, key, payload.model)
     if not automatic and requested_target is None:
@@ -1449,10 +1490,18 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
             resolved = targets.get(identity)
             if resolved is None:
                 raise HTTPException(403, "工具续轮原模型或服务商已不在当前授权范围内")
-            if (binding.policy != digest(policy.model_dump()) or binding.upstream != resolved.model.upstream
+            if (binding.policy != digest(policy.model_dump())
                     or binding.connection != connection_digest(resolved.provider)):
                 raise HTTPException(409, "工具续轮策略、模型或连接已变化；请重新开始任务")
-            route = {"selected_model": resolved.model.id, "upstream_model": resolved.model.upstream,
+            if resolved.model.upstream_efforts:
+                family = dict.fromkeys(resolved.model.upstream_efforts, resolved.model)
+                original = _bound_effort(family, binding, _requested_effort(extra))
+                if not mapping_target(resolved.model, resolved.provider, original):
+                    raise HTTPException(403, "工具续轮原服务商不再授权此思考等级")
+                encoded_effort = True
+            elif binding.upstream != resolved.model.upstream:
+                raise HTTPException(409, "工具续轮原模型已变化；请重新开始任务")
+            route = {"selected_model": resolved.model.id, "upstream_model": binding.upstream,
                      "source": "continuation", "classification_simulated": False, "external_classifier_called": False}
             if observation is not None:
                 observation.route(route)
@@ -1468,8 +1517,18 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
                                        _request_origin(request), config_snapshot=routing_config, config_revision=revision,
                                        observation=observation, classifier_snapshot=_classifier_snapshot())
             resolved = next(target for target in targets.values() if target.model.id == route["selected_model"])
+            if resolved.model.upstream_efforts:
+                name = public_model_id(resolved.model)
+                family = dict.fromkeys(resolved.model.upstream_efforts, resolved.model)
+                usable = effort_groups({name: family}, targets).get(name, {})
+                destination = usable[_select_effort(_requested_effort(extra), family, usable)]
+                resolved = targets[model_id(resolved.model, destination.provider)]
+                route["upstream_model"] = destination.upstream_model
+                if observation is not None:
+                    observation.route(route)
+                encoded_effort = True
             binding = RouteBinding(task_digest, digest(policy.model_dump()), resolved.provider["id"],
-                                   resolved.model.id, resolved.model.upstream, connection_digest(resolved.provider))
+                                   resolved.model.id, route["upstream_model"], connection_digest(resolved.provider))
         route_capture = RouteCapture(CONTINUATIONS, scope, binding)
     else:
         provider = requested_target.provider
@@ -1492,7 +1551,7 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
                                   mapping_id=target.id if target is not None else requested_target.mapping_id)
     body = payload.model_dump(exclude_unset=True, exclude={"policy", "allowed_models"})
     body["model"] = route["upstream_model"]
-    if family and isinstance(body.get("reasoning"), dict) and "effort" in body["reasoning"]:
+    if encoded_effort and isinstance(body.get("reasoning"), dict) and "effort" in body["reasoning"]:
         # This gateway encodes effort in the model ID. Preserve all other reasoning fields.
         body["reasoning"].pop("effort")
         if not body["reasoning"]:

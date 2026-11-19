@@ -171,7 +171,7 @@ class ModelCatalog:
         for entry in catalog["data"]:
             group = (groups or {}).get(entry["id"])
             if group:
-                upstreams = [target.model.upstream for target in group.values()]
+                upstreams = [target.upstream_model for target in group.values()]
                 efforts = [effort for effort in EFFORTS if effort in group]
                 metadata = {"supported_reasoning_levels": [{"effort": e, "description": e} for e in efforts],
                             "default_reasoning_level": effort_default(group)}

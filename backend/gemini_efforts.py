@@ -11,8 +11,19 @@ _GEMINI_EFFORT_SUFFIXES = {
 }
 
 
+def gemini_effort_levels(base: str | None) -> tuple[str, ...]:
+    return _GEMINI_EFFORT_SUFFIXES.get(base, ())
+
+
+def valid_gemini_efforts(base: str | None, levels: object) -> bool:
+    allowed = gemini_effort_levels(base)
+    return (isinstance(levels, list) and 0 < len(levels) <= len(allowed)
+            and all(isinstance(level, str) and level in allowed for level in levels)
+            and len(levels) == len(set(levels)))
+
+
 def gemini_effort_base(model):
     base, separator, effort = model.rpartition('-')
-    if separator and effort in _GEMINI_EFFORT_SUFFIXES.get(base, ()):
+    if separator and effort in gemini_effort_levels(base):
         return base
     return None

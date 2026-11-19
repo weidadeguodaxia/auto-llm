@@ -8,6 +8,7 @@ export type Model = {
   name?: string | null;
   provider_type: "openai";
   upstream: string | null;
+  upstream_efforts?: string[] | null;
   enabled: boolean;
   description: string;
 };

@@ -59,6 +59,35 @@ class QuotaRuntimeTests(AccessApiFixture):
     async def request(self, **changes):
         return await self.post(self.token, {**self.body, **changes})
 
+    async def test_imported_efforts_use_exact_variant_price_then_base_price(self):
+        base = 'gemini-4-neon'
+        self.config.models.append(main.DemoModel(id='neon', name=base, upstream=base,
+                                  upstream_efforts=['low', 'high'], description='fixture'))
+        self.access.update_provider('alpha', {'model_whitelist': ['up-a-sol', 'up-a-luna', base + '-low', base + '-high']},
+                                    self.access.revision)
+        self.enable()
+        quota_pricing.set_rate(self.usage, base + '-high', RATE)
+        await self.login()
+        summary = (await self.client.get('/api/quota')).json()
+        self.assertIn(base + '-low', summary['missing_models'])
+        self.assertNotIn(base + '-high', summary['missing_models'])
+        self.assertNotIn(base, summary['missing_models'])
+        quota_pricing.set_rate(self.usage, base, {**RATE, 'input': str(Decimal(RATE['input']) * 2)})
+        self.assertNotIn(base + '-low', (await self.client.get('/api/quota')).json()['missing_models'])
+
+        async def respond(request):
+            return httpx.Response(200, json={'object': 'response', 'id': 'test', 'status': 'completed',
+                                             'model': json.loads(request.content)['model'], 'output': [], 'usage': USAGE})
+
+        self.handler(respond)
+        for level in ('high', 'low'):
+            result = await self.request(model=base, reasoning={'effort': level})
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(json.loads(self.calls[-1].content)['model'], base + '-' + level)
+        high, low = self.rows()
+        self.assertEqual((high[0], low[0]), ('settled', 'settled'))
+        self.assertGreater(Decimal(low[1]), Decimal(high[1]))
+
     async def test_real_ledger_image_direct_and_tool_costs_via_mock_responses(self):
         from backend.test_quota_image_pricing import MODEL, RATES, COST, USAGE as IMAGE_USAGE
         # The alias routes to up-a-sol, but only the upstream model name has an image rate.

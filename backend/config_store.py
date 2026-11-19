@@ -9,6 +9,7 @@ from pathlib import Path
 from threading import RLock
 from urllib.parse import urlsplit
 
+from backend.gemini_efforts import valid_gemini_efforts
 from backend.migrations import MigrationError, latest_version, migrate_connection
 
 
@@ -55,12 +56,15 @@ def _validate_config(value: object) -> dict:
         if not isinstance(value["models"], list):
             raise ConfigStoreError("invalid_config")
         for model in value["models"]:
-            model = fields(model, {"id", "upstream", "enabled", "description", "provider_id", "provider_type", "name"})
+            model = fields(model, {"id", "upstream", "upstream_efforts", "enabled", "description",
+                                   "provider_id", "provider_type", "name"})
             strings(model, {"id", "description"})
             if "provider_type" in model and model["provider_type"] != "openai":
                 raise ConfigStoreError("invalid_config")
             if ("upstream" in model and model["upstream"] is not None and not isinstance(model["upstream"], str)
                     or "enabled" in model and type(model["enabled"]) is not bool):
+                raise ConfigStoreError("invalid_config")
+            if model.get("upstream_efforts") is not None and not valid_gemini_efforts(model.get("upstream"), model["upstream_efforts"]):
                 raise ConfigStoreError("invalid_config")
             for field in ("provider_id", "name"):
                 if field in model and model[field] is not None and not isinstance(model[field], str):

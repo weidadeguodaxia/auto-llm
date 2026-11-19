@@ -19,12 +19,16 @@ from scripts.codex_catalog_diagnostics import summarize
 
 @unittest.skipUnless(os.environ.get("AUTO_LLM_TEST_CODEX_BIN"), "Set AUTO_LLM_TEST_CODEX_BIN for isolated Codex protocol tests")
 class CodexCatalogProtocolTests(AccessApiFixture):
-    async def check_catalog(self, *, local_file, grouped=False):
+    async def check_catalog(self, *, local_file, grouped=False, imported=False):
         executable = shutil.which(os.environ["AUTO_LLM_TEST_CODEX_BIN"])
         self.assertIsNotNone(executable, "Configured Codex executable was not found")
         catalog = ModelCatalog(self.directory / "catalog-cache.json")
         self.stack.enter_context(patch.object(main, "_model_catalog", return_value=catalog))
-        if grouped:
+        if imported:
+            self.config.models.append(main.DemoModel(id="neon", name="gemini-4-neon", upstream="gemini-4-neon",
+                                      upstream_efforts=["medium", "high"], description="fixture"))
+            key = await self.make_key(providers=["beta"], models=["neon"])
+        elif grouped:
             ids = []
             for level in ("medium", "high"):
                 name = f"gemini-4-hydrogen-{level}"
@@ -40,8 +44,9 @@ class CodexCatalogProtocolTests(AccessApiFixture):
         response = await self.models(key["api_key"])
         self.assertEqual(response.status_code, 200)
         document = response.json()
-        if grouped:
-            self.assertEqual([m["slug"] for m in document["models"]], ["gemini-4-hydrogen"])
+        if grouped or imported:
+            self.assertEqual([m["slug"] for m in document["models"]],
+                             ["gemini-4-neon" if imported else "gemini-4-hydrogen"])
             self.assertEqual(document["data"][0]["api_supported_reasoning_efforts"], ["medium", "high"])
         encoded = json.dumps(document).encode()
         requests = []
@@ -152,6 +157,9 @@ class CodexCatalogProtocolTests(AccessApiFixture):
 
     async def test_grouped_effort_url_catalog_round_trip(self):
         await self.check_catalog(local_file=False, grouped=True)
+
+    async def test_imported_effort_url_catalog_round_trip(self):
+        await self.check_catalog(local_file=False, imported=True)
 
     async def test_local_file_catalog_round_trip(self):
         await self.check_catalog(local_file=True)

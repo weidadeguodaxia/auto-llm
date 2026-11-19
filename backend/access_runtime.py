@@ -33,9 +33,22 @@ def public_model_id(model) -> str:
     return model.name or model.id
 
 
+def mapping_upstream(model, effort=None) -> str | None:
+    if model.upstream_efforts:
+        return f"{model.upstream}-{effort}" if effort in model.upstream_efforts else None
+    return model.upstream
+
+
+def mapping_target(model, provider: dict, effort=None) -> DirectTarget | None:
+    upstream = mapping_upstream(model, effort)
+    if (model.provider_type == provider["type"] and upstream
+            and (not provider["model_whitelist"] or upstream in provider["model_whitelist"])):
+        return DirectTarget(provider, upstream, model.id)
+    return None
+
+
 def provider_allows(model, provider: dict) -> bool:
-    return (model.provider_type == provider["type"] and bool(model.upstream)
-            and (not provider["model_whitelist"] or model.upstream in provider["model_whitelist"]))
+    return any(mapping_target(model, provider, effort) for effort in model.upstream_efforts or (None,))
 
 
 def permitted_targets(config, snapshot: dict, key: dict) -> dict[str, ModelTarget]:
@@ -65,11 +78,14 @@ def permitted_models(config, snapshot: dict, key: dict) -> dict:
 
 
 def effort_families(config) -> dict:
-    """A real public mapping (or historical ID) always wins over a derived name."""
+    """Prefer explicit imports; derive families only for unoccupied legacy names."""
     occupied = {value for model in config.models for value in (model.id, public_model_id(model))}
     families = {}
     for model in config.models:
         name = public_model_id(model)
+        if model.upstream_efforts:
+            families[name] = dict.fromkeys(model.upstream_efforts, model)
+            continue
         base = gemini_effort_base(name)
         if base and base not in occupied and model.upstream == name:
             families.setdefault(base, {})[name[len(base) + 1:]] = model
@@ -78,12 +94,15 @@ def effort_families(config) -> dict:
 
 def effort_groups(families, targets) -> dict:
     """Project configured variants onto this key's visible and usable connections."""
-    by_id = {model.id: (base, effort) for base, levels in families.items() for effort, model in levels.items()}
+    by_id = {}
+    for base, levels in families.items():
+        for effort, model in levels.items():
+            by_id.setdefault(model.id, []).append((base, effort))
     groups = {}
     for target in targets.values():
-        if target.model.id in by_id and provider_allows(target.model, target.provider):
-            base, effort = by_id[target.model.id]
-            groups.setdefault(base, {}).setdefault(effort, target)
+        for base, effort in by_id.get(target.model.id, ()):
+            if member := mapping_target(target.model, target.provider, effort):
+                groups.setdefault(base, {}).setdefault(effort, member)
     return groups
 
 
@@ -91,7 +110,7 @@ def effort_default(group) -> str:
     return next(effort for effort in ("medium", "low", "high", "xhigh") if effort in group)
 
 
-def resolve_direct_target(config, snapshot: dict, key: dict, requested_model: str) -> DirectTarget | None:
+def resolve_direct_target(config, snapshot: dict, key: dict, requested_model: str, *, effort=None) -> DirectTarget | None:
     """Resolve a listed mapping ID or pass an upstream model name through.
 
     Virtual-key model_ids controls catalog visibility only. Provider selection,
@@ -111,8 +130,8 @@ def resolve_direct_target(config, snapshot: dict, key: dict, requested_model: st
         model = matches[0]
         if model.enabled:
             for provider in selected:
-                if provider_allows(model, provider):
-                    return DirectTarget(provider, model.upstream, model.id)
+                if target := mapping_target(model, provider, effort):
+                    return target
         # A known disabled/unauthorized mapping must not fall through as raw input.
         return None
 
@@ -121,8 +140,8 @@ def resolve_direct_target(config, snapshot: dict, key: dict, requested_model: st
     for provider in providers.values():
         for model in models.values():
             if model.provider_type == provider["type"] and model_id(model, provider) == requested_model:
-                if provider in selected and model.enabled and provider_allows(model, provider):
-                    return DirectTarget(provider, model.upstream, model.id)
+                if provider in selected and model.enabled:
+                    return mapping_target(model, provider, effort)
                 return None
 
     # Direct OpenAI-compatible clients may send any upstream model name. A
