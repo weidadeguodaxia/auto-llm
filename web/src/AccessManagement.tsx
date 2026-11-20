@@ -18,7 +18,7 @@ function providerVisible(provider: Provider, model: Model) {
 }
 function listsModel(ids: readonly string[], model: Model) {
   return model.upstream_efforts?.length
-    ? model.upstream_efforts.some(effort => ids.includes(`${model.upstream}-${effort}`))
+    ? model.upstream_efforts.some(effort => ids.includes(effort === "none" && model.upstream_bare_none ? model.upstream! : `${model.upstream}-${effort}`))
     : ids.includes(model.upstream!);
 }
 
@@ -481,10 +481,12 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
   </div>;
 }
 
+type BatchModel = { id: string; upstream_efforts?: string[]; upstream_bare_none?: true };
+
 export function ModelMappingEditor({ config, access, accessError, managed, onChange }: { config: Config; access: AccessSnapshot | null; accessError?: string; managed: boolean; onChange: (config: Config) => void }) {
   const [batchOpen, setBatchOpen] = useState(false);
   const [providerId, setProviderId] = useState("");
-  const [catalog, setCatalog] = useState<Map<string, string[]> | null>(null);
+  const [catalog, setCatalog] = useState<Map<string, BatchModel> | null>(null);
   const [reference, setReference] = useState<Catalog | null>(null);
   const referenceRequest = useRef<Promise<Catalog> | null>(null);
   const [selectedTab, setSelectedTab] = useState("OpenAI");
@@ -524,7 +526,9 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
     return matches;
   }, [reference]);
   function modelMaker(id: string) {
-    const matches = makersByModel.get(id) ?? makersByModel.get(referenceFamily(id) ?? "");
+    // Reference matching only: an inherited manufacturer is not a billing alias.
+    const base = id.replace(/-(none|minimal|low|medium|high|xhigh|max|ultra)$/, "");
+    const matches = makersByModel.get(id) ?? makersByModel.get(referenceFamily(id) ?? "") ?? makersByModel.get(base);
     return !matches?.size ? "未匹配" : matches.size === 1 ? [...matches][0] : "厂商冲突";
   }
   async function loadBatchCatalog() {
@@ -532,11 +536,11 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
     setBatchBusy(true); setBatchError(""); setCatalog(null); setSelectedModels([]); setMaker("全部");
     try {
       const [upstream, prices] = await Promise.allSettled([
-        api<{ data: { id: string; upstream_efforts?: string[] }[] }>(`/api/providers/${encodeURIComponent(providerId)}/models?group_efforts=true`, {}),
+        api<{ data: BatchModel[] }>(`/api/providers/${encodeURIComponent(providerId)}/grouped-models`, {}),
         readReference(),
       ]);
       if (upstream.status === "rejected") throw upstream.reason;
-      setCatalog(new Map(upstream.value.data.filter(item => !!item.id.trim()).map(item => [item.id, item.upstream_efforts ?? []])));
+      setCatalog(new Map(upstream.value.data.filter(item => !!item.id.trim()).map(item => [item.id, item])));
       if (prices.status === "fulfilled") { setReference(prices.value); setReferenceError(false); }
       else { setReference(null); setReferenceError(true); }
     } catch (error) { setBatchError((error as Error).message); } finally { setBatchBusy(false); }
@@ -571,16 +575,30 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
   const existingNames = new Set(models.map(model => model.name || model.id));
   const existingIds = new Set(config.models.map(model => model.id));
   const exists = (id: string) => existingNames.has(id) || existingIds.has(id);
-  const available = catalogModels.filter(id => id.length <= 120 && id.trim() === id && !exists(id) && id !== "自动优选" && id !== "auto");
-  const filtered = catalogModels.filter(id => (!query.trim() || id.toLowerCase().includes(query.trim().toLowerCase())) && (maker === "全部" || modelMaker(id) === maker));
+  const upgrade = (id: string) => catalog?.get(id)?.upstream_bare_none
+    ? models.find(m => (m.name || m.id) === id && m.upstream === id && !m.upstream_efforts?.includes("none"))
+    : undefined;
+  const available = catalogModels.filter(id => id.length <= 120 && id.trim() === id && (!exists(id) || upgrade(id)) && id !== "自动优选" && id !== "auto");
+  const search = query.trim().toLowerCase();
+  const filtered = catalogModels.filter(id => (!search || id.toLowerCase().includes(search) ||
+    catalog?.get(id)?.upstream_efforts?.some(level => `${id}-${level}`.toLowerCase().includes(search))) && (maker === "全部" || modelMaker(id) === maker));
   const makerOptions = [...new Set(catalogModels.map(modelMaker))].sort();
   function addSelected() {
     const valid = selectedModels.filter(id => available.includes(id));
-    const additions: Model[] = valid.map(name => {
-      const efforts = catalog?.get(name);
-      return { id: `m-${Array.from(crypto.getRandomValues(new Uint8Array(6)), byte => byte.toString(16).padStart(2, "0")).join("")}`, name, provider_type: "openai", upstream: name, enabled: true, description: name, ...(efforts?.length ? { upstream_efforts: efforts } : {}) };
-    });
-    onChange({ ...config, models: [...config.models, ...additions] });
+    const additions: Model[] = [];
+    const updates = new Map<string, Model>();
+    for (const name of valid) {
+      const { upstream_efforts, upstream_bare_none } = catalog!.get(name)!;
+      const current = upgrade(name);
+      if (current) {
+        updates.set(current.id, { ...current, upstream_bare_none,
+          upstream_efforts: [...new Set([...(upstream_efforts ?? []), ...(current.upstream_efforts ?? [])])] });
+      } else {
+        additions.push({ id: `m-${Array.from(crypto.getRandomValues(new Uint8Array(6)), byte => byte.toString(16).padStart(2, "0")).join("")}`,
+          name, provider_type: "openai", upstream: name, enabled: true, description: name, upstream_efforts, upstream_bare_none });
+      }
+    }
+    onChange({ ...config, models: [...config.models.map(m => updates.get(m.id) ?? m), ...additions] });
     const addedMakers = new Set(valid.map(modelMaker));
     chooseTab(addedMakers.size === 1 ? modelMaker(valid[0]) : "全部");
     setBatchOpen(false);
@@ -592,18 +610,18 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
     <div className="section-heading"><h2>客户端模型 → 上游模型</h2><div className="mapping-actions"><button onClick={add}><Plus size={14} />手动添加</button><button onClick={() => { setBatchOpen(true); setCatalog(null); setSelectedModels([]); setBatchError(""); setQuery(""); setMaker("全部"); }}><Plus size={14} />从上游批量添加</button></div></div>
     {batchOpen && <AccessDialog title="从上游批量添加模型" busy={batchBusy} close={() => setBatchOpen(false)}>
       <div className="mapping-batch-fields"><label>上游服务商<select value={providerId} disabled={batchBusy} onChange={e => { setProviderId(e.target.value); setCatalog(null); setSelectedModels([]); setBatchError(""); }}><option value="">请选择已启用且配置密钥的服务商</option>{providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label><button type="button" disabled={!providerId || batchBusy} onClick={() => void loadBatchCatalog()}>{batchBusy ? "读取中…" : "读取模型清单"}</button></div>
-      <p className="muted">读取会访问所选上游。同一基础模型的思考等级变体会合并，并标出上游列出的等级。厂商优先按费率目录匹配；厂商相同不代表结算价相同。模型映射仍对同类型服务商生效。</p>
+      <p className="muted">读取会访问所选上游。思考等级变体会按基础型号合并；同时列出的裸名可作为 none。厂商优先按费率目录匹配；厂商相同不代表结算价相同。</p>
       {batchError && <p className="error" role="alert">{batchError}</p>}
       {referenceError && <p className="error" role="alert">费率参考目录读取失败，厂商暂无法匹配，仍可选择模型。</p>}
       {catalog && <><div className="mapping-batch-fields"><label>搜索模型<input value={query} onChange={e => setQuery(e.target.value)} placeholder="输入模型名称" /></label><label>模型厂商<select value={maker} onChange={e => setMaker(e.target.value)}><option>全部</option>{makerOptions.map(value => <option key={value}>{value}</option>)}</select></label></div>
         <div className="mapping-batch-summary"><span>已选 {selectedModels.length} 个 · 共 {catalogModels.length} 个</span><button type="button" onClick={() => setSelectedModels(old => [...new Set([...old, ...filtered.filter(id => available.includes(id))])])}>选择筛选结果</button><button type="button" onClick={() => setSelectedModels([])}>清空选择</button></div>
         <div className="access-checkbox-list mapping-batch-list">{filtered.map(id => {
-          const efforts = catalog.get(id);
-          return <label key={id}><input type="checkbox" checked={selectedModels.includes(id)} disabled={!available.includes(id)} onChange={() => setSelectedModels(old => toggle(old, id))} /><span>{id} <small className="muted">· {modelMaker(id)}{efforts?.length ? ` · 可用等级：${efforts.join("、")}` : ""}{exists(id) ? " · 映射已存在，请编辑或删除后重建，不会覆盖" : !available.includes(id) ? " · 名称不符合配置要求" : ""}</small></span></label>;
+          const model = catalog.get(id);
+          return <label key={id}><input type="checkbox" checked={selectedModels.includes(id)} disabled={!available.includes(id)} onChange={() => setSelectedModels(old => toggle(old, id))} /><span>{id} <small className="muted">· {modelMaker(id)}{model?.upstream_efforts?.length ? ` · 可用等级：${model.upstream_efforts.join("、")}` : ""}{model?.upstream_bare_none ? "（none 使用裸名）" : ""}{upgrade(id) ? " · 合并到现有映射" : exists(id) ? " · 映射已存在，不会覆盖" : !available.includes(id) ? " · 名称不符合配置要求" : ""}</small></span></label>;
         })}</div>
         {!filtered.length && <p className="muted">没有符合条件的模型。</p>}</>}
-      <div className="access-form-actions"><button type="button" disabled={batchBusy} onClick={() => setBatchOpen(false)}>取消</button><button type="button" className="primary-button" disabled={batchBusy || !selectedModels.length} onClick={addSelected}>添加所选模型</button></div>
-      <p className="muted">添加后，客户端模型名、上游模型名及说明默认相同；请检查并点击页面上的“保存配置”生效。</p>
+      <div className="access-form-actions"><button type="button" disabled={batchBusy} onClick={() => setBatchOpen(false)}>取消</button><button type="button" className="primary-button" disabled={batchBusy || !selectedModels.length} onClick={addSelected}> {selectedModels.some(upgrade) ? "添加或合并所选模型" : "添加所选模型"}</button></div>
+      <p className="muted">添加或合并后，请检查并点击页面上的“保存配置”生效。已有映射的 ID 和引用保持不变。</p>
     </AccessDialog>}
     {managed && <ModelCapabilities />}
     <div className="provider-type-tabs mapping-maker-tabs" role="tablist" aria-label="模型映射厂商类型">{tabs.map((name, index) =>
@@ -630,7 +648,7 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
         <td><input aria-label={`${item.id} 客户端模型名`} value={item.name ?? item.id} maxLength={120} placeholder="auto-sol" onChange={(e) => update(item.id, { name: e.target.value })} /></td>
         <td><input aria-label={`${item.id} 上游模型名`} value={item.upstream ?? ""} list="mapping-upstream-models" maxLength={120} placeholder="gpt-6.1-sol"
           onFocus={() => { if (managed && activeTab !== "全部") setEditingRow({ id: item.id, maker: activeTab }); }} onChange={(e) => {
-          if (e.target.value !== (item.upstream ?? "")) update(item.id, { upstream: e.target.value, upstream_efforts: null });
+          if (e.target.value !== (item.upstream ?? "")) update(item.id, { upstream: e.target.value, upstream_efforts: null, upstream_bare_none: null });
         }} /></td>
         <td><input aria-label={`${item.id} 说明`} value={item.description} maxLength={200} onChange={(e) => update(item.id, { description: e.target.value })} /></td>
         <td><span className="mapping-reference" title={refs.length ? `被${refs.join("、")}引用；删除或停用前需先解除引用。` : undefined}>{refs.length ? refs.join("、") : "—"}</span></td>

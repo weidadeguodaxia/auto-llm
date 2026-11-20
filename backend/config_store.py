@@ -56,7 +56,7 @@ def _validate_config(value: object) -> dict:
         if not isinstance(value["models"], list):
             raise ConfigStoreError("invalid_config")
         for model in value["models"]:
-            model = fields(model, {"id", "upstream", "upstream_efforts", "enabled", "description",
+            model = fields(model, {"id", "upstream", "upstream_efforts", "upstream_bare_none", "enabled", "description",
                                    "provider_id", "provider_type", "name"})
             strings(model, {"id", "description"})
             if "provider_type" in model and model["provider_type"] != "openai":
@@ -64,7 +64,10 @@ def _validate_config(value: object) -> dict:
             if ("upstream" in model and model["upstream"] is not None and not isinstance(model["upstream"], str)
                     or "enabled" in model and type(model["enabled"]) is not bool):
                 raise ConfigStoreError("invalid_config")
-            if model.get("upstream_efforts") is not None and not valid_upstream_efforts(model.get("upstream"), model["upstream_efforts"]):
+            bare_none = model.get("upstream_bare_none")
+            efforts = model.get("upstream_efforts")
+            if ((bare_none is not None and bare_none is not True)
+                    or ((efforts is not None or bare_none) and not valid_upstream_efforts(model.get("upstream"), efforts, bool(bare_none)))):
                 raise ConfigStoreError("invalid_config")
             for field in ("provider_id", "name"):
                 if field in model and model[field] is not None and not isinstance(model[field], str):

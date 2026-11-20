@@ -244,6 +244,63 @@ class CatalogApiTests(AccessApiFixture):
             with self.subTest(upstream=upstream, efforts=efforts), self.assertRaises(ValueError):
                 main.DemoModel(id="fixture", upstream=upstream, upstream_efforts=efforts, description="fixture")
 
+    async def test_batch_import_preserves_observed_bare_id_as_none(self):
+        base = "claude-sonnet-5-5"
+        names = {base, f"{base}-low", f"{base}-medium", f"{base}-high",
+                 "standalone", "explicit", "explicit-none", "explicit-high", "gemini-4-argon", "gemini-4-argon-high"}
+        await self.login()
+        with patch.object(type(self.proxy), "list_models", return_value=names):
+            response = await self.client.post("/api/providers/alpha/grouped-models", json={}, headers=self.write_headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["data"], [
+            {"id": base, "upstream_efforts": ["none", "low", "medium", "high"], "upstream_bare_none": True},
+            {"id": "explicit", "upstream_efforts": ["none", "high"]},
+            {"id": "gemini-4-argon", "upstream_efforts": ["high"]},
+            {"id": "standalone"},
+        ])
+        listed = response.json()["data"][0]
+        initial = await self.client.get("/api/config")
+        config = initial.json()
+        config["models"].append({
+            "id": "sonnet", "name": base, "upstream": base, "description": "fixture",
+            "upstream_efforts": listed["upstream_efforts"], "upstream_bare_none": listed["upstream_bare_none"],
+        })
+        saved = await self.client.put("/api/config", json=config,
+                                      headers={**self.write_headers, "If-Match": initial.headers["etag"]})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertIs(self.config_store.load()["models"][-1]["upstream_bare_none"], True)
+
+        self.access.update_provider("alpha", {"model_whitelist": [base, f"{base}-high"]}, self.access.revision)
+        token = (await self.make_key(models=["sonnet"]))["api_key"]
+        data = (await self.models(token)).json()
+        self.assertEqual([v["id"] for v in data["data"]], [base])
+        self.assertEqual(data["data"][0]["api_supported_reasoning_efforts"], ["none", "high"])
+        self.assertEqual(data["models"][0]["default_reasoning_level"], "none")
+        for effort, upstream in ((None, base), ("none", base), ("high", f"{base}-high")):
+            body = {"model": base, "input": "fixture"}
+            if effort is not None:
+                body["reasoning"] = {"effort": effort, "summary": "auto"}
+            result = await self.post(token, body)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()["model"], base)
+            sent = json.loads(self.calls[-1].content)
+            self.assertEqual(sent["model"], upstream)
+            self.assertEqual(sent.get("reasoning"), {"summary": "auto"} if effort is not None else None)
+
+        self.access.update_provider("alpha", {"model_whitelist": [f"{base}-high", f"{base}-none"]}, self.access.revision)
+        data = (await self.models(token)).json()
+        self.assertEqual(data["data"][0]["api_supported_reasoning_efforts"], ["high"])
+        self.assertEqual(data["models"][0]["default_reasoning_level"], "high")
+        denied = await self.post(token, {"model": base, "input": "fixture", "reasoning": {"effort": "none"}})
+        self.assertEqual(denied.status_code, 403, denied.text)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_bare_none_requires_a_non_gemini_family_with_other_levels(self):
+        for base, levels in (("x", None), ("x", ["none"]), ("x", ["high"]), ("gemini-4-neon", ["none", "high"])):
+            with self.subTest(base=base, levels=levels), self.assertRaises(ValueError):
+                main.DemoModel(id="fixture", upstream=base, description="fixture",
+                               upstream_efforts=levels, upstream_bare_none=True)
+
     async def test_non_gemini_batch_import_catalog_and_request_round_trip(self):
         base = "gpt-fixture"
         levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]

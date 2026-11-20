@@ -22,6 +22,7 @@ class DirectTarget:
     provider: dict
     upstream_model: str
     mapping_id: str | None = None
+    bare_none: bool = False
 
 
 def model_id(model, provider: dict) -> str:
@@ -35,6 +36,8 @@ def public_model_id(model) -> str:
 
 def mapping_upstream(model, effort=None) -> str | None:
     if model.upstream_efforts:
+        if effort == "none" and model.upstream_bare_none:
+            return model.upstream
         return f"{model.upstream}-{effort}" if effort in model.upstream_efforts else None
     return model.upstream
 
@@ -43,7 +46,7 @@ def mapping_target(model, provider: dict, effort=None) -> DirectTarget | None:
     upstream = mapping_upstream(model, effort)
     if (model.provider_type == provider["type"] and upstream
             and (not provider["model_whitelist"] or upstream in provider["model_whitelist"])):
-        return DirectTarget(provider, upstream, model.id)
+        return DirectTarget(provider, upstream, model.id, effort == "none" and model.upstream_bare_none is True)
     return None
 
 
@@ -117,6 +120,8 @@ def effort_groups(families, targets) -> dict:
 
 
 def effort_default(group) -> str:
+    if (none := group.get("none")) is not None and none.bare_none:
+        return "none"
     return next(effort for effort in ("medium", "low", "high", "xhigh", "minimal", "none", "max", "ultra") if effort in group)
 
 

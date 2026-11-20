@@ -97,8 +97,7 @@ def build_router(application) -> APIRouter:
     def delete_provider(identity: str, request: Request, data: dict = Body(...)):
         return save(request, data, "delete_provider", identity=identity)
 
-    @router.post("/api/providers/{identity}/models")
-    async def fetch_models(identity: str, request: Request, group_efforts: bool = False):
+    async def fetch_models(identity: str, request: Request, *, group_efforts: bool):
         with application._access_config_lock:
             try:
                 snapshot = application._access_store().snapshot()
@@ -119,6 +118,14 @@ def build_router(application) -> APIRouter:
             return {"data": [{"id": name} for name in sorted(models)]}
         await request.body()
         return await application._run_connected(fetch(), request)
+
+    @router.post("/api/providers/{identity}/models")
+    async def raw_models(identity: str, request: Request, group_efforts: bool = False):
+        return await fetch_models(identity, request, group_efforts=group_efforts)
+
+    @router.post("/api/providers/{identity}/grouped-models")
+    async def grouped_models(identity: str, request: Request):
+        return await fetch_models(identity, request, group_efforts=True)
 
     @router.post("/api/virtual-keys")
     def create_key(request: Request, data: dict = Body(...)):

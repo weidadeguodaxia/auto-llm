@@ -23,11 +23,12 @@ def split_effort_variant(model: str) -> tuple[str, str] | None:
     return (base, effort) if effort in levels_for_base(base) else None
 
 
-def valid_upstream_efforts(base: str | None, levels: object) -> bool:
+def valid_upstream_efforts(base: str | None, levels: object, bare_none: bool = False) -> bool:
     allowed = levels_for_base(base)
     return (isinstance(levels, list) and 0 < len(levels) <= len(allowed)
             and all(isinstance(level, str) and level in allowed for level in levels)
-            and len(levels) == len(set(levels)))
+            and len(levels) == len(set(levels))
+            and (not bare_none or ("none" in levels and len(levels) > 1)))
 
 
 def group_upstream_models(models: set[str]) -> list[dict]:
@@ -38,6 +39,13 @@ def group_upstream_models(models: set[str]) -> list[dict]:
             groups.setdefault(base, set()).add(effort)
         else:
             groups.setdefault(model, set())
-    return [{"id": model, **({"upstream_efforts": [level for level in WIRE_EFFORTS if level in levels]}
-                            if levels else {})}
-            for model, levels in sorted(groups.items())]
+    result = []
+    for model, levels in sorted(groups.items()):
+        entry = {"id": model}
+        if levels:
+            if model in models and "none" not in levels and "none" in levels_for_base(model):
+                entry["upstream_bare_none"] = True
+                levels.add("none")
+            entry["upstream_efforts"] = [level for level in WIRE_EFFORTS if level in levels]
+        result.append(entry)
+    return result

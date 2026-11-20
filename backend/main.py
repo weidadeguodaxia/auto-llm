@@ -78,6 +78,7 @@ class DemoModel(BaseModel):
     provider_type: Literal["openai"] = "openai"
     name: str | None = Field(default=None, min_length=1, max_length=120)
     upstream_efforts: list[WireEffort] | None = Field(default=None, min_length=1, max_length=len(WIRE_EFFORTS))
+    upstream_bare_none: Literal[True] | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -90,7 +91,8 @@ class DemoModel(BaseModel):
 
     @model_validator(mode="after")
     def valid_upstream_efforts(self) -> DemoModel:
-        if self.upstream_efforts is not None and not valid_upstream_efforts(self.upstream, self.upstream_efforts):
+        if ((self.upstream_efforts is not None or self.upstream_bare_none)
+                and not valid_upstream_efforts(self.upstream, self.upstream_efforts, bool(self.upstream_bare_none))):
             raise ValueError("思考等级必须与上游基础模型匹配且不能重复")
         return self
 
@@ -1423,7 +1425,8 @@ async def _resolve_effort_request(payload, request, config, snapshot, key, famil
             raise HTTPException(409, "工具续轮原连接已变化，请重新开始任务")
     else:
         visible = effort_groups({payload.model: family}, targets).get(payload.model, {})
-        requested_target = usable[_select_effort(effort, family, usable, visible.keys() & usable.keys())]
+        requested_target = usable[_select_effort(effort, family, usable,
+                                                 {level: usable[level] for level in visible if level in usable})]
         binding = RouteBinding(task, scope, requested_target.provider["id"], requested_target.mapping_id,
                                requested_target.upstream_model, connection_digest(requested_target.provider))
     return requested_target, RouteCapture(CONTINUATIONS, scope, binding)
