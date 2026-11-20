@@ -38,7 +38,8 @@ from backend.access_store import AccessStore, AccessStoreError
 from backend.key_vault import KeyVault
 from backend.access_runtime import AUTOMATIC_MODEL, catalog as virtual_catalog
 from backend.access_runtime import effort_default, effort_families, effort_groups, mapping_target, mapping_upstream, model_id, permitted_targets, public_model_id, resolve_direct_target, validate_references
-from backend.gemini_efforts import is_gemini_model, valid_gemini_efforts
+from backend.effort_variants import WIRE_EFFORTS, WireEffort, valid_upstream_efforts
+from backend.gemini_efforts import is_gemini_model
 from backend.usage import UsageStore, UsageMiddleware, clean
 from backend.quota import QuotaStore
 from backend.quota_runtime import RequestQuota
@@ -76,7 +77,7 @@ class DemoModel(BaseModel):
     description: str = Field(max_length=200)
     provider_type: Literal["openai"] = "openai"
     name: str | None = Field(default=None, min_length=1, max_length=120)
-    upstream_efforts: list[Literal["low", "medium", "high", "xhigh"]] | None = Field(default=None, min_length=1, max_length=4)
+    upstream_efforts: list[WireEffort] | None = Field(default=None, min_length=1, max_length=len(WIRE_EFFORTS))
 
     @model_validator(mode="before")
     @classmethod
@@ -89,7 +90,7 @@ class DemoModel(BaseModel):
 
     @model_validator(mode="after")
     def valid_upstream_efforts(self) -> DemoModel:
-        if self.upstream_efforts is not None and not valid_gemini_efforts(self.upstream, self.upstream_efforts):
+        if self.upstream_efforts is not None and not valid_upstream_efforts(self.upstream, self.upstream_efforts):
             raise ValueError("思考等级必须与上游基础模型匹配且不能重复")
         return self
 
@@ -1189,7 +1190,8 @@ async def list_models(request: Request, policy: str | None = None) -> dict[str, 
         families = effort_families(config)
         groups = effort_groups(families, targets)
         policy = next((p for p in config.policies if key["auto_enabled"] and p.id == key["policy_id"]), None)
-        automatic_upstreams = [m.upstream for m in config.models if policy and m.id in policy.allowed_models]
+        automatic_upstreams = [mapping_upstream(m, level) for m in config.models if policy and m.id in policy.allowed_models
+                               for level in m.upstream_efforts or (None,)]
         return _model_catalog().enrich(virtual_catalog(config, key, targets, groups, families), targets, groups,
                                        automatic_upstreams=automatic_upstreams)
     SECURITY.proxy_context(request)
@@ -1509,7 +1511,8 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
             if observation is not None:
                 observation.route(route)
         else:
-            _model_catalog().validate_effort(extra, [target.model.upstream for target in targets.values()])
+            _model_catalog().validate_effort(extra, [mapping_upstream(target.model, level) for target in targets.values()
+                                                    for level in target.model.upstream_efforts or (None,)])
             routing_config = config
             if not any(model.id == "auto" and model.enabled for model in config.models):
                 routing_config = config.model_copy(deep=True)

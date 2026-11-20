@@ -5,6 +5,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
 from backend.access_runtime import permitted_models, provider_allows, validate_references
 from backend.access_store import AccessStoreError
+from backend.effort_variants import group_upstream_models
 
 
 def access_validator(config, method, identity):
@@ -97,7 +98,7 @@ def build_router(application) -> APIRouter:
         return save(request, data, "delete_provider", identity=identity)
 
     @router.post("/api/providers/{identity}/models")
-    async def fetch_models(identity: str, request: Request):
+    async def fetch_models(identity: str, request: Request, group_efforts: bool = False):
         with application._access_config_lock:
             try:
                 snapshot = application._access_store().snapshot()
@@ -113,6 +114,8 @@ def build_router(application) -> APIRouter:
         base = proxy.base_url("provider")
         async def fetch():
             models = await proxy.list_models(base, provider["api_key"])
+            if group_efforts:
+                return {"data": group_upstream_models(models)}
             return {"data": [{"id": name} for name in sorted(models)]}
         await request.body()
         return await application._run_connected(fetch(), request)

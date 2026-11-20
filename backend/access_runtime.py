@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from backend.gemini_efforts import gemini_effort_base
+from backend.effort_variants import split_effort_variant
 
 AUTOMATIC_MODEL = "自动优选"
 
@@ -95,9 +95,10 @@ def effort_families(config) -> dict:
         if model.upstream_efforts:
             families[name] = dict.fromkeys(model.upstream_efforts, model)
             continue
-        base = gemini_effort_base(name)
-        if base and base not in occupied and model.upstream == name:
-            families.setdefault(base, {})[name[len(base) + 1:]] = model
+        if model.upstream == name and (variant := split_effort_variant(name)):
+            base, effort = variant
+            if base not in occupied:
+                families.setdefault(base, {})[effort] = model
     return families
 
 
@@ -116,7 +117,7 @@ def effort_groups(families, targets) -> dict:
 
 
 def effort_default(group) -> str:
-    return next(effort for effort in ("medium", "low", "high", "xhigh") if effort in group)
+    return next(effort for effort in ("medium", "low", "high", "xhigh", "minimal", "none", "max", "ultra") if effort in group)
 
 
 def resolve_direct_target(config, snapshot: dict, key: dict, requested_model: str, *, effort=None) -> DirectTarget | None:
@@ -155,7 +156,7 @@ def resolve_direct_target(config, snapshot: dict, key: dict, requested_model: st
 
     # Direct OpenAI-compatible clients may send any upstream model name. A
     # configured whitelist is the enforcement boundary; an empty list is open.
-    # A direct wire ID (including a Gemini effort suffix) for an explicitly
+    # A direct wire ID (including an effort suffix) for an explicitly
     # bound mapping must not silently go to another provider.
     wire_bindings = [model for model in models.values() if model.id in key.get("model_bindings", {})
                      and any(mapping_upstream(model, level) == requested_model

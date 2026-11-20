@@ -484,7 +484,7 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
 export function ModelMappingEditor({ config, access, accessError, managed, onChange }: { config: Config; access: AccessSnapshot | null; accessError?: string; managed: boolean; onChange: (config: Config) => void }) {
   const [batchOpen, setBatchOpen] = useState(false);
   const [providerId, setProviderId] = useState("");
-  const [catalog, setCatalog] = useState<string[] | null>(null);
+  const [catalog, setCatalog] = useState<Map<string, string[]> | null>(null);
   const [reference, setReference] = useState<Catalog | null>(null);
   const referenceRequest = useRef<Promise<Catalog> | null>(null);
   const [selectedTab, setSelectedTab] = useState("OpenAI");
@@ -532,29 +532,16 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
     setBatchBusy(true); setBatchError(""); setCatalog(null); setSelectedModels([]); setMaker("全部");
     try {
       const [upstream, prices] = await Promise.allSettled([
-        api<{ data: { id: string }[] }>(`/api/providers/${encodeURIComponent(providerId)}/models`, {}),
+        api<{ data: { id: string; upstream_efforts?: string[] }[] }>(`/api/providers/${encodeURIComponent(providerId)}/models?group_efforts=true`, {}),
         readReference(),
       ]);
       if (upstream.status === "rejected") throw upstream.reason;
-      setCatalog([...new Set(upstream.value.data.map(item => item.id).filter(id => typeof id === "string" && !!id.trim()))].sort());
+      setCatalog(new Map(upstream.value.data.filter(item => !!item.id.trim()).map(item => [item.id, item.upstream_efforts ?? []])));
       if (prices.status === "fulfilled") { setReference(prices.value); setReferenceError(false); }
       else { setReference(null); setReferenceError(true); }
     } catch (error) { setBatchError((error as Error).message); } finally { setBatchBusy(false); }
   }
-  // Only collapse explicitly known base/effort pairs. Other IDs, including
-  // longer IDs that merely contain an effort token, remain exact models.
-  const catalogGroups = useMemo(() => {
-    const groups = new Map<string, string[]>();
-    for (const id of catalog ?? []) {
-      const base = id.startsWith("gemini-") ? geminiBaseModelId(id) : null;
-      const name = base ?? id;
-      const efforts = groups.get(name) ?? [];
-      if (base) efforts.push(id.slice(base.length + 1));
-      groups.set(name, efforts);
-    }
-    return groups;
-  }, [catalog]);
-  const catalogModels = useMemo(() => [...catalogGroups.keys()].sort(), [catalogGroups]);
+  const catalogModels = useMemo(() => [...(catalog?.keys() ?? [])].sort(), [catalog]);
   const models = config.models.filter((item) => item.id !== "auto" && item.provider_type === "openai");
   const groups = new Map<string, Model[]>();
   for (const model of models) {
@@ -590,7 +577,7 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
   function addSelected() {
     const valid = selectedModels.filter(id => available.includes(id));
     const additions: Model[] = valid.map(name => {
-      const efforts = catalogGroups.get(name);
+      const efforts = catalog?.get(name);
       return { id: `m-${Array.from(crypto.getRandomValues(new Uint8Array(6)), byte => byte.toString(16).padStart(2, "0")).join("")}`, name, provider_type: "openai", upstream: name, enabled: true, description: name, ...(efforts?.length ? { upstream_efforts: efforts } : {}) };
     });
     onChange({ ...config, models: [...config.models, ...additions] });
@@ -605,13 +592,13 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
     <div className="section-heading"><h2>客户端模型 → 上游模型</h2><div className="mapping-actions"><button onClick={add}><Plus size={14} />手动添加</button><button onClick={() => { setBatchOpen(true); setCatalog(null); setSelectedModels([]); setBatchError(""); setQuery(""); setMaker("全部"); }}><Plus size={14} />从上游批量添加</button></div></div>
     {batchOpen && <AccessDialog title="从上游批量添加模型" busy={batchBusy} close={() => setBatchOpen(false)}>
       <div className="mapping-batch-fields"><label>上游服务商<select value={providerId} disabled={batchBusy} onChange={e => { setProviderId(e.target.value); setCatalog(null); setSelectedModels([]); setBatchError(""); }}><option value="">请选择已启用且配置密钥的服务商</option>{providers.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label><button type="button" disabled={!providerId || batchBusy} onClick={() => void loadBatchCatalog()}>{batchBusy ? "读取中…" : "读取模型清单"}</button></div>
-      <p className="muted">读取会访问所选上游。厂商优先按费率目录中的型号匹配，已知变体可参考同系列；厂商相同不代表结算价相同。模型映射仍对同类型服务商生效。</p>
+      <p className="muted">读取会访问所选上游。同一基础模型的思考等级变体会合并，并标出上游列出的等级。厂商优先按费率目录匹配；厂商相同不代表结算价相同。模型映射仍对同类型服务商生效。</p>
       {batchError && <p className="error" role="alert">{batchError}</p>}
       {referenceError && <p className="error" role="alert">费率参考目录读取失败，厂商暂无法匹配，仍可选择模型。</p>}
       {catalog && <><div className="mapping-batch-fields"><label>搜索模型<input value={query} onChange={e => setQuery(e.target.value)} placeholder="输入模型名称" /></label><label>模型厂商<select value={maker} onChange={e => setMaker(e.target.value)}><option>全部</option>{makerOptions.map(value => <option key={value}>{value}</option>)}</select></label></div>
         <div className="mapping-batch-summary"><span>已选 {selectedModels.length} 个 · 共 {catalogModels.length} 个</span><button type="button" onClick={() => setSelectedModels(old => [...new Set([...old, ...filtered.filter(id => available.includes(id))])])}>选择筛选结果</button><button type="button" onClick={() => setSelectedModels([])}>清空选择</button></div>
         <div className="access-checkbox-list mapping-batch-list">{filtered.map(id => {
-          const efforts = catalogGroups.get(id);
+          const efforts = catalog.get(id);
           return <label key={id}><input type="checkbox" checked={selectedModels.includes(id)} disabled={!available.includes(id)} onChange={() => setSelectedModels(old => toggle(old, id))} /><span>{id} <small className="muted">· {modelMaker(id)}{efforts?.length ? ` · 可用等级：${efforts.join("、")}` : ""}{exists(id) ? " · 映射已存在，请编辑或删除后重建，不会覆盖" : !available.includes(id) ? " · 名称不符合配置要求" : ""}</small></span></label>;
         })}</div>
         {!filtered.length && <p className="muted">没有符合条件的模型。</p>}</>}

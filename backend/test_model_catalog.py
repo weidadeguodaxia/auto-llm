@@ -234,14 +234,104 @@ class CatalogApiTests(AccessApiFixture):
                 self.assertEqual(result.status_code, 200, result.text)
                 self.assertEqual(json.loads(self.calls[-1].content)["model"], f"{base}-{level}")
 
-    def test_imported_efforts_require_a_known_base_and_unique_valid_levels(self):
+    def test_imported_efforts_require_a_valid_base_and_unique_valid_levels(self):
         for upstream, efforts in (
             ("gemini-4-neon", []), ("gemini-4-neon", ["high", "high"]),
             ("gemini-4-neon-high", ["high"]), ("gemini-4-argon", ["xhigh"]),
             ("gemini-4-hydrogen-tiered", ["low"]), (None, ["medium"]),
+            ("gateway-model", ["extreme"]), ("gateway-model-low", ["high"]),
         ):
             with self.subTest(upstream=upstream, efforts=efforts), self.assertRaises(ValueError):
                 main.DemoModel(id="fixture", upstream=upstream, upstream_efforts=efforts, description="fixture")
+
+    async def test_non_gemini_batch_import_catalog_and_request_round_trip(self):
+        base = "gpt-fixture"
+        levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]
+        wires = {f"{base}-{level}" for level in levels}
+        names = {base, *wires, f"{base}-high-preview", "gemini-4-argon-low", "gemini-4-argon-xhigh"}
+        await self.login()
+        path = "/api/providers/alpha/models"
+        with patch.object(type(self.proxy), "list_models", return_value=names):
+            raw = await self.client.post(path, json={}, headers=self.write_headers)
+            grouped = await self.client.post(path, params={"group_efforts": "true"}, json={}, headers=self.write_headers)
+        self.assertEqual(raw.status_code, 200, raw.text)
+        self.assertEqual(raw.json()["data"], [{"id": name} for name in sorted(names)])
+        self.assertEqual(grouped.status_code, 200, grouped.text)
+        self.assertEqual(grouped.json()["data"], [
+            {"id": "gemini-4-argon", "upstream_efforts": ["low"]},
+            {"id": "gemini-4-argon-xhigh"},
+            {"id": base, "upstream_efforts": levels},
+            {"id": f"{base}-high-preview"},
+        ])
+        item = grouped.json()["data"][2]
+        initial = await self.client.get("/api/config")
+        config = initial.json()
+        config["models"].append({"id": "grouped", "name": item["id"], "upstream": item["id"],
+                                 "description": item["id"], "upstream_efforts": item["upstream_efforts"]})
+        saved = await self.client.put("/api/config", json=config,
+                                      headers={**self.write_headers, "If-Match": initial.headers["etag"]})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(self.config_store.load()["models"][-1]["upstream_efforts"], levels)
+
+        # Only the bound connection's usable levels appear, even if another
+        # authorized connection would permit that wire ID as a direct request.
+        self.access.update_provider("alpha", {"model_whitelist": [f"{base}-none", f"{base}-ultra"]}, self.access.revision)
+        key = await self.client.post("/api/virtual-keys", json={
+            **self.key_payload(providers=["alpha", "beta"], models=["grouped"]),
+            "model_bindings": {"grouped": ["alpha"]},
+        }, headers=self.write_headers)
+        self.assertEqual(key.status_code, 200, key.text)
+        token = key.json()["api_key"]
+        catalog = (await self.models(token)).json()
+        self.assertEqual([entry["id"] for entry in catalog["data"]], [base])
+        self.assertEqual([entry["slug"] for entry in catalog["models"]], [base])
+        self.assertEqual(catalog["data"][0]["api_supported_reasoning_efforts"], ["none", "ultra"])
+        self.assertEqual([v["effort"] for v in catalog["models"][0]["supported_reasoning_levels"]], ["none", "ultra"])
+        self.assertEqual(catalog["models"][0]["default_reasoning_level"], "none")
+        self.assertEqual(self.calls, [])
+        denied = await self.post(token, {"model": base, "input": "fixture", "reasoning": {"effort": "high"}})
+        self.assertEqual(denied.status_code, 403, denied.text)
+        self.assertEqual(self.calls, [])
+        result = await self.post(token, {"model": base, "input": "fixture", "stream": True,
+                                         "reasoning": {"effort": "ultra", "summary": "auto"}})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(self.calls[-1].url.host, "alpha.example.test")
+        self.assertEqual(json.loads(self.calls[-1].content)["model"], f"{base}-ultra")
+        self.assertEqual(json.loads(self.calls[-1].content)["reasoning"], {"summary": "auto"})
+        self.assertIn(f'"model":"{base}"', result.text.replace(" ", ""))
+        result = await self.post(token, {"model": base, "input": "fixture"})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(json.loads(self.calls[-1].content)["model"], f"{base}-none")
+
+    async def test_existing_non_gemini_variants_group_without_rewriting_mappings(self):
+        base = "fixture-gateway"
+        for suffix in ("low", "medium", "high-preview"):
+            name = f"{base}-{suffix}"
+            self.config.models.append(main.DemoModel(id=name, upstream=name, description=name))
+        token = (await self.make_key(providers=["beta"], models=[
+            f"{base}-low", f"{base}-medium", f"{base}-high-preview",
+        ]))["api_key"]
+        catalog = (await self.models(token)).json()
+        self.assertEqual({entry["id"]: entry["api_supported_reasoning_efforts"] for entry in catalog["data"]},
+                         {base: ["low", "medium"], f"{base}-high-preview": None})
+        for public_name in (base, f"{base}-medium"):
+            result = await self.post(token, {"model": public_name, "input": "fixture"})
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(result.json()["model"], public_name)
+            self.assertEqual(json.loads(self.calls[-1].content)["model"], f"{base}-medium")
+
+    async def test_automatic_group_uses_wire_capabilities_not_unpublished_bare_model(self):
+        base = "gpt-fixture"
+        self.catalog.document["models"][base] = row(("low", "medium", "high"))
+        self.config.models.append(main.DemoModel(id="grouped", name=base, upstream=base,
+                                                 description="fixture", upstream_efforts=["ultra"]))
+        self.config.policies.append(main.Policy(id="grouped", name="fixture", allowed_models=["grouped"],
+                                                tier_models=dict.fromkeys(self.config.rubric.tiers, "grouped"),
+                                                final_default="grouped"))
+        token = (await self.make_key(providers=["beta"], auto=True, policy="grouped"))["api_key"]
+        result = await self.post(token, {"model": "自动优选", "input": "fixture", "reasoning": {"effort": "ultra"}})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(json.loads(self.calls[-1].content)["model"], f"{base}-ultra")
 
     async def test_gemini_effort_variants_are_grouped_and_round_trip_to_upstream(self):
         for effort in ("low", "medium", "high"):
@@ -263,7 +353,8 @@ class CatalogApiTests(AccessApiFixture):
             self.assertEqual(result.status_code, 200, result.text)
             self.assertEqual(result.json()["model"], "gemini-4-hydrogen")
             sent = json.loads(self.calls[-1].content)
-            self.assertEqual(sent, {**body, "model": f"gemini-4-hydrogen-{effort}", "reasoning": {"summary": "auto"}})
+            self.assertEqual(sent, {**body, "model": f"gemini-4-hydrogen-{effort}",
+                                    "reasoning": {"summary": "auto"}, "max_output_tokens": 32768})
         result = await self.post(key["api_key"], {"model": "gemini-4-hydrogen", "input": "fixture"})
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(json.loads(self.calls[-1].content)["model"], "gemini-4-hydrogen-medium")

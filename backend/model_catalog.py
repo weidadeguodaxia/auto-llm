@@ -19,6 +19,7 @@ from fastapi import HTTPException
 
 from backend.tls import system_ssl_context
 from backend.access_runtime import effort_default, public_model_id
+from backend.effort_variants import WIRE_EFFORTS
 
 CATALOG_URL = "https://raw.githubusercontent.com/openai/codex/main/codex-rs/models-manager/models.json"
 DOCS_ROOT = "https://developers.openai.com/api/docs/models/"
@@ -172,7 +173,7 @@ class ModelCatalog:
             group = (groups or {}).get(entry["id"])
             if group:
                 upstreams = [target.upstream_model for target in group.values()]
-                efforts = [effort for effort in EFFORTS if effort in group]
+                efforts = [effort for effort in WIRE_EFFORTS if effort in group]
                 metadata = {"supported_reasoning_levels": [{"effort": e, "description": e} for e in efforts],
                             "default_reasoning_level": effort_default(group)}
             else:
