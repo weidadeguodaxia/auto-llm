@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Capture models.dev reference prices for inclusion in an application release.
 
-Review the resulting diff; these third-party prices are never used for billing.
+Review the resulting diff; supported first-party text rows can affect quota billing.
 """
 import json
 from datetime import datetime, timezone

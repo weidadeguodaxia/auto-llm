@@ -30,7 +30,7 @@ function officialPrice(row: OfficialRate, field: OfficialField) {
   const price = legacy && field === "cache_write_30m" ? row.cache_write : row[field];
   return price == null ? "—" : `$${price}`;
 }
-type Snapshot = { official_prices: OfficialPrices; enabled: boolean; has_usable_rate: boolean; missing_models: string[]; suggested_base_rates?: Rate[]; unsupported_billing_models?: string[]; required_missing_models: string[]; plans: Plan[]; keys: KeyQuota[]; rates: Rate[] };
+type Snapshot = { official_prices: OfficialPrices; enabled: boolean; has_usable_rate: boolean; missing_models: string[]; reference_priced_models: string[]; unsupported_billing_models?: string[]; required_missing_models: string[]; plans: Plan[]; keys: KeyQuota[]; rates: Rate[] };
 const priceNames = (models: string[]) => [...new Set(models.map(name => geminiBaseModelId(name) ?? name))].join("、");
 export type Write = (path: string, method: "POST" | "PUT" | "DELETE", body: object, success: string) => Promise<void>;
 const periods: Record<Period, string> = { "5h": "5 小时", "7d": "7 天" };
@@ -80,11 +80,10 @@ function QuotaWorkspace() {
     setError(""); setNotice(""); setBusy(true);
     try { await api("/api/usage/prices/sync", {}); }
     catch (err) { setError(`更新官方价格失败：${message(err)}。仍显示上次读取的价格。`); setBusy(false); return; }
-    setNotice("已从 Gitea 更新价格快照。"); refresh();
+    setNotice("已更新官方价格，并重新检查模型费率。"); refresh();
   }
   const plan = data?.plans.find(p => p.id === editingPlan);
   const rate = data?.rates.find(r => r.model === model);
-  const draftRate = !rate ? data?.suggested_base_rates?.find(r => r.model === model) : undefined;
   const unsupported = data?.unsupported_billing_models ?? [];
   return <div className="quota-content">
     <div className="section-heading"><h2>全局额度拦截{data && <span>{data.enabled ? "已开启" : "未开启"}</span>}</h2><button disabled={busy} onClick={refresh}>刷新额度</button></div>
@@ -92,10 +91,10 @@ function QuotaWorkspace() {
     {notice && <p role="status" className="saved">{notice}</p>}
     {busy && <p role="status" className="muted">正在处理额度请求…</p>}
     {data && <fieldset disabled={busy || stale} className="quota-controls" aria-label="额度管理">
-      <p className="muted">{data.enabled ? "额度拦截已生效，不能关闭。" : "当前不拦截请求。先配置实际使用模型的费率，再决定是否全局开启。"} 生图按文本和图像 token 分项计费；自动结算需要有对应分项的报价和用量。</p>
+      <p className="muted">{data.enabled ? "额度拦截已生效，不能关闭。" : "当前不拦截请求。先核对实际使用模型的费率，再决定是否全局开启。"} 生图按文本和图像 token 分项计费；自动结算需要有对应分项的报价和用量。</p>
       {!data.enabled && !data.has_usable_rate && <p className="quota-warning">当前没有可用于结算的模型费率。请到「模型费率」更新官方价格；文本模型也可录入约定价。</p>}
       {!!data.missing_models.length && <p className="quota-warning">配置模型未匹配结算价：{priceNames(data.missing_models)}。开启后使用未定价模型的请求可能被拦截。</p>}
-      {!!data.suggested_base_rates?.length && <p>已按基础模型匹配 Google 参考价，可到「模型费率」选择并保存为文本约定价。</p>}
+      {!!data.reference_priced_models?.length && <p>已自动匹配套餐结算参考价：{data.reference_priced_models.join("、")}。无需手工保存；已有约定价优先于参考价。</p>}
       {!!unsupported.length && <p className="quota-warning">暂不支持自动结算的模型：{unsupported.join("、")}。</p>}
       {!!data.required_missing_models.length && <p className="quota-warning">自动优选策略中不可自动结算的候选：{priceNames(data.required_missing_models)}。{data.enabled ? "请检查候选配置。" : "全部候选均可自动结算后才能启用。"}</p>}
       {!data.enabled && <button disabled={!data.has_usable_rate || !!data.required_missing_models.length} className="danger-button" onClick={() => {
@@ -110,10 +109,9 @@ function QuotaWorkspace() {
       </> : <>
         <OfficialPriceList prices={data.official_prices} onSync={() => void syncOfficialPrices()} />
         <ReferencePrices />
-        <h3>手动约定价（可选）</h3><p className="muted">仅用于未匹配官方价格的文本模型，不能代替生图分项报价。</p>
-        <label>管理费率<select aria-label="管理费率" value={rate?.model ?? draftRate?.model ?? ""} onChange={e => setModel(e.target.value)}><option value="">新增模型费率</option>{data.rates.map(r => <option key={r.model}>{r.model}</option>)}{!!data.suggested_base_rates?.length && <optgroup label="已匹配 Google 参考价（待确认）">{data.suggested_base_rates.filter(r => !data.rates.some(saved => saved.model === r.model)).map(r => <option key={r.model} value={r.model}>{r.model} · 待确认</option>)}</optgroup>}</select></label>
-        {draftRate && <p className="muted">已填入 models.dev 收录的 Google 文本参考价，请核对与上游的约定后保存。各思考等级共用基础价，已配置的等级专属价不变。</p>}
-        <RateEditor key={`${rate?.model ?? draftRate?.model}:${loadedRevision}`} rate={rate} draft={draftRate} rates={data.rates} write={write} />
+        <h3>手动约定价（可选）</h3><p className="muted">用于补充未定价模型或覆盖自动匹配的参考价，不覆盖官方价，也不能代替生图分项报价。</p>
+        <label>管理费率<select aria-label="管理费率" value={rate?.model ?? ""} onChange={e => setModel(e.target.value)}><option value="">新增模型费率</option>{data.rates.map(r => <option key={r.model}>{r.model}</option>)}</select></label>
+        <RateEditor key={`${rate?.model}:${loadedRevision}`} rate={rate} rates={data.rates} write={write} />
       </>}
     </fieldset>}
     {editingPlan !== null && <AccessDialog title={plan ? "编辑套餐" : "添加套餐"} busy={busy} close={() => setEditingPlan(null)}>
@@ -126,7 +124,7 @@ function QuotaWorkspace() {
 
 function OfficialPriceList({ prices, onSync }: { prices: OfficialPrices; onSync: () => void }) {
   return <section aria-label="OpenAI 官方价格">
-    <div className="section-heading"><h3>OpenAI 官方价格</h3><button onClick={onSync}>更新价格快照</button></div>
+    <div className="section-heading"><h3>OpenAI 官方价格</h3><button onClick={onSync}>更新价格</button></div>
     <PriceSnapshotInfo prices={prices} />
     <details><summary>查看官方价格列表</summary><PriceTables prices={prices} /></details>
   </section>;
@@ -186,8 +184,8 @@ function PlanEditor({ plan, write }: { plan?: Plan; write: Write }) {
   </form>;
 }
 
-function RateEditor({ rate, draft, rates, write }: { rate?: Rate; draft?: Rate; rates: Rate[]; write: Write }) {
-  const [model, setModel] = useState((rate ?? draft)?.model ?? "");
+function RateEditor({ rate, rates, write }: { rate?: Rate; rates: Rate[]; write: Write }) {
+  const [model, setModel] = useState(rate?.model ?? "");
   const [useFast, setUseFast] = useState(Boolean(rate?.priority));
   const duplicate = !rate && rates.some(r => r.model === model.trim());
   return <form onSubmit={e => {
@@ -197,13 +195,13 @@ function RateEditor({ rate, draft, rates, write }: { rate?: Rate; draft?: Rate; 
     const priority = useFast ? Object.fromEntries(rateFields.map(f => [f, fields.get("fast-" + f) || null])) : null;
     void write(resource("rates", model.trim()), "PUT", useFast || rate?.priority ? { ...body, priority } : body, "模型费率已保存。");
   }}><p className="muted">单位：美元 / 百万 token。缓存读取和缓存写入可留空。</p>
-    <label>模型名称<input required maxLength={200} readOnly={!!(rate || draft)} value={model} onChange={e => setModel(e.target.value)} /></label>
-    <div className="quota-fields">{rateFields.map(f => <Amount key={f} name={f} label={rateLabels[f]} value={(rate ?? draft)?.[f]} optional={f === "cache_write" || f === "cached_input"} />)}</div>
+    <label>模型名称<input required maxLength={200} readOnly={!!rate} value={model} onChange={e => setModel(e.target.value)} /></label>
+    <div className="quota-fields">{rateFields.map(f => <Amount key={f} name={f} label={rateLabels[f]} value={rate?.[f]} optional={f === "cache_write" || f === "cached_input"} />)}</div>
     <label><input type="checkbox" checked={useFast} onChange={e => setUseFast(e.target.checked)} />设置 Fast / Priority 约定价</label>
     {useFast && <div className="quota-fields">{rateFields.map(f => <Amount key={f} name={"fast-" + f} label={"Fast " + rateLabels[f]} value={rate?.priority?.[f]} optional={f === "cache_write" || f === "cached_input"} />)}</div>}
     {duplicate && <p className="quota-warning">模型已有费率，请从列表选择后编辑。</p>}
     <div className="quota-actions"><button disabled={!model.trim() || duplicate}>保存费率</button>{rate && <button type="button" className="danger-button" onClick={() => {
-      if (window.confirm(`删除「${rate.model}」的约定价？若无可用官方价格，该模型的请求可能被拦截。`)) void write(resource("rates", rate.model), "DELETE", {}, "模型费率已删除。");
+      if (window.confirm(`删除「${rate.model}」的约定价？若无其它可用价格，该模型的请求可能被拦截。`)) void write(resource("rates", rate.model), "DELETE", {}, "模型费率已删除。");
     }}>删除费率</button>}</div>
   </form>;
 }

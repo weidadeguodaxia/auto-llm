@@ -6,7 +6,8 @@ from decimal import Decimal, InvalidOperation
 import json
 
 from backend.vision_inputs import media_types, uses_vision_input_rate
-from backend.gemini_efforts import gemini_effort_base, is_gemini_model
+from backend.gemini_efforts import is_gemini_model
+from backend.reference_prices import billing_base, billing_rates
 from backend.pricing import catalog_name
 from backend.sqlite_writer import open_database
 
@@ -93,7 +94,7 @@ def _image_rate(raw, name):
     return result
 
 
-def model_rate(document, model):
+def model_rate(document, model, *, allow_reference=False):
     document = document or {}
     official = document.get('models', {})
     name = catalog_name(document, model)
@@ -111,12 +112,18 @@ def model_rate(document, model):
                 document.get('context_boundary') == {'metric': 'input_tokens', 'short': '<=', 'long': '>'}):
             rate['long'] = normalize(long)
         return rate
-    contract = document.get('contract_rates', {}).get(model)
-    if contract is None:
-        base = gemini_effort_base(model)
-        contract = document.get('contract_rates', {}).get(base) if base else None
+    base = billing_base(model)
+    contracts = document.get('contract_rates', {})
+    contract = contracts.get(model, contracts.get(base))
     if contract is not None:
         return {**validate_rate(contract), 'contract': True}
+    if allow_reference:
+        rates = billing_rates()
+        reference_model = model if model in rates else base
+        if reference := rates.get(reference_model):
+            # The reference catalog does not tell us which cache-write duration
+            # the upstream used. Pin read/input/output prices only.
+            return {**validate_rate(reference), 'contract': True, 'reference_model': reference_model}
     raise QuotaPriceError('上游模型未配置可用美元费率')
 
 
@@ -124,8 +131,8 @@ _STANDARD = ('default', 'standard', 'auto')
 _HOSTED = {'image_generation', 'web_search', 'web_search_preview', 'file_search', 'code_interpreter', 'computer_use_preview', 'computer', 'container', 'mcp'}
 
 
-def quote(document, upstream_model, body):
-    rate = model_rate(document, upstream_model)
+def quote(document, upstream_model, body, *, allow_reference=False):
+    rate = model_rate(document, upstream_model, allow_reference=allow_reference)
     gemini = is_gemini_model(upstream_model)
     if gemini:
         rate['gemini_media'] = True
@@ -169,7 +176,8 @@ def quote(document, upstream_model, body):
         kind = item['type']
         if kind == 'image_generation' and not is_image:
             from backend.quota_image_tool import tool_quote
-            rate['image_tool'] = tool_quote(document, tools, default_model=upstream_model if gemini else None)
+            rate['image_tool'] = tool_quote(document, tools, default_model=upstream_model if gemini else None,
+                                            allow_reference=allow_reference)
         elif kind == 'web_search' and not is_image:
             from backend.quota_web_search import quote as search_quote
             rate['web_search'] = search_quote(upstream_model, tools)
@@ -314,8 +322,8 @@ def charge(rate, upstream_response_body, *, saw_search=False):
     if 'image_tool' in rate:
         from backend.quota_image_tool import tool_charge
         extra = tool_charge(rate['image_tool'], response)
-    elif gemini and search_price is None and not _empty_tools(response.get('tool_usage')):
-        raise QuotaPriceError('Gemini 响应包含未归属的独立工具用量')
+    elif (gemini or rate.get('reference_model')) and search_price is None and not _empty_tools(response.get('tool_usage')):
+        raise QuotaPriceError('响应包含未归属的独立工具用量')
     details = usage.get('input_tokens_details', {})
     out_details = usage.get('output_tokens_details', {})
     if not isinstance(details, dict) or not isinstance(out_details, dict):
@@ -350,11 +358,13 @@ def charge(rate, upstream_response_body, *, saw_search=False):
         write = short + long
     if cached+write > inp:
         raise QuotaPriceError('缓存用量超过输入总量')
-    if inp > 272000 and not rate['contract']:
+    if inp > 272000 and (not rate['contract'] or rate.get('reference_model')):
         if 'long' not in rate:
             raise QuotaPriceError('未提供此型号的长上下文费率')
         rate = rate['long']
     tokens = {'input': inp-cached-write, 'cached_input': cached, 'cache_write': write, 'output': out}
+    if write and rate.get('reference_model'):
+        raise QuotaPriceError('参考价格无法确定缓存写入费率')
     if write and not rate['contract']:
         # Retention-specific official prices cannot be applied to an unlabeled total.
         if not has_split:

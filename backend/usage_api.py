@@ -65,11 +65,11 @@ def build_usage_router(main):
                 raise HTTPException(502, "同步官方价格失败，已保留上次价格；请稍后重试") from None
             try:
                 snapshot = await anyio.to_thread.run_sync(lambda: main._usage_store().save_prices(document))
+                return {"prices": display_prices(snapshot)}
             except PriceReplayError:
                 raise HTTPException(409, "价格目录过旧或版本冲突，已保留上次价格") from None
             except (OSError, sqlite3.Error, ValueError, TypeError):
                 raise HTTPException(503, "价格存储暂不可用") from None
-            return {"prices": snapshot}
 
     @router.delete("")
     def clear_usage(payload: ClearUsage):

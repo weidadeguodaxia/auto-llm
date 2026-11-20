@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
+from backend.price_feed import display_prices
 from backend.pricing import estimate, fetch_prices, parse_prices, PRICING_URL
 from backend.usage import PriceReplayError, UsageCapture, UsageStore
 from backend.test_access_api import AccessApiFixture, main
@@ -217,13 +218,14 @@ class UsageApiTests(AccessApiFixture):
             r = await self.client.post("/api/usage/prices/sync", json={}, headers=self.write_headers)
             self.assertEqual(r.status_code, 200)
         snapshot = r.json()["prices"]
-        self.assertEqual(snapshot, {**document, "synced_at": snapshot["synced_at"]})
-        self.assertEqual(self.usage.prices(), snapshot)
+        stored = {**document, "synced_at": snapshot["synced_at"]}
+        self.assertEqual(snapshot, display_prices(stored))
+        self.assertEqual(self.usage.prices(), stored)
         r = await self.client.request("DELETE", "/api/usage", json={"confirm": "清空请求记录", "before": cutoff}, headers=self.write_headers)
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["removed"], 1)
         self.assertEqual((await self.records())["stats"]["total"], 1)
-        self.assertEqual(self.usage.prices(), snapshot)
+        self.assertEqual(self.usage.prices(), stored)
 
     async def test_broken_statistics_does_not_break_business(self):
         created = await self.make_key()

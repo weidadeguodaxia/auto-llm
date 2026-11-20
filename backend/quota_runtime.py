@@ -104,7 +104,7 @@ class RequestQuota:
         def prepare():
             try:
                 document = quota_pricing.pricing_document(self.usage)
-                self.rate = quota_pricing.quote(document, body['model'], body)
+                self.rate = quota_pricing.quote(document, body['model'], body, allow_reference=True)
                 windows = self.ledger.admit(self.key_id, self.request_id)
                 self.amount = Decimal(0)  # Cancellation while SQLite commits: not sent yet.
                 self.admitted = True

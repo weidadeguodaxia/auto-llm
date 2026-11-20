@@ -12,7 +12,6 @@ from backend.access_runtime import mapping_upstream
 from backend.access_store import AccessStoreError
 from backend.quota import QuotaError
 from backend.price_feed import display_prices
-from backend.reference_prices import missing_rate_suggestions
 
 
 class Input(BaseModel):
@@ -122,21 +121,25 @@ def build_router(main):
         targets = {name for names in mapped.values() for name in names}
         required = {name for mid in automatic for name in mapped.get(mid, ())}
 
-        def has_rate(model):
+        def rate_for(model):
             try:
-                pricing.model_rate(doc, model)
-                return True
+                return pricing.model_rate(doc, model, allow_reference=True)
             except pricing.QuotaPriceError:
-                return False
+                return None
 
-        missing = {model for model in targets | required if not has_rate(model)}
-        if targets:
-            has_usable_rate = bool(targets - missing)
-        else:
-            # Without mapped targets, direct model requests can use any valid catalog/contract rate.
-            has_usable_rate = any(has_rate(model) for section in ('models', 'image_models', 'contract_rates')
+        missing, reference_models = set(), set()
+        for model in targets:
+            rate = rate_for(model)
+            if rate is None:
+                missing.add(model)
+            elif 'reference_model' in rate:
+                reference_models.add(rate['reference_model'])
+        has_usable_rate = bool(targets - missing)
+        if not targets:
+            # A bundled reference catalog by itself is not a configured target.
+            has_usable_rate = any(rate_for(model) for section in ('models', 'image_models', 'contract_rates')
                                   for model in doc.get(section, {}))
-        return has_usable_rate, missing, required & missing
+        return has_usable_rate, missing, required & missing, reference_models
 
     @router.get('')
     def configuration():
@@ -144,12 +147,12 @@ def build_router(main):
             usage, store = main._usage_store(), main._quota_store()
             rows = keys()
             official = display_prices(pricing.pricing_document(usage))
-            has_usable_rate, missing, required_missing = coverage(official, rows)
+            has_usable_rate, missing, required_missing, reference_models = coverage(official, rows)
             return {'official_prices': {k: official.get(k, {} if k.endswith('models') else None) for k in (
                         'synced_at', 'collected_at', 'version', 'models', 'long_context_models', 'image_models', 'image_price_note',
                         'fast_models', 'fast_long_context_models', 'fast_collected_at')},
                     'enabled': pricing.enabled(usage.path), 'missing_models': sorted(missing),
-                    'suggested_base_rates': missing_rate_suggestions(missing),
+                    'reference_priced_models': sorted(reference_models),
                     'has_usable_rate': has_usable_rate, 'unsupported_billing_models': [],
                     'required_missing_models': sorted(required_missing), 'plans': store.plans(),
                     'keys': [{**store.status(k), 'key_name': v['name']} for k, v in rows.items()], 'rates': pricing.rates(usage)}
@@ -169,7 +172,7 @@ def build_router(main):
         with errors(), main._access_config_lock:
             usage = main._usage_store()
             doc = pricing.pricing_document(usage)
-            has_usable_rate, _, required_missing = coverage(doc, keys())
+            has_usable_rate, _, required_missing, _ = coverage(doc, keys())
             if not has_usable_rate or required_missing:
                 raise HTTPException(409, '请先配置可用模型和已启用自动优选策略全部候选模型的费率')
             usage.writer.run(lambda db: db.execute('INSERT INTO quota_settings(id,enabled) VALUES(1,1) '

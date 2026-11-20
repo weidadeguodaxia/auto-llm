@@ -108,7 +108,7 @@ export default function UsageStatistics({ managed }: { managed: boolean }) {
     setSyncing(true); setError(""); setNotice(""); priceSequence.current++;
     try {
       const result = await api<{ prices: OfficialPrices }>("/api/usage/prices/sync", {});
-      setPrices(result.prices); setNotice("已从 Gitea 更新价格快照。新价格用于后续请求，历史估算保留原价格。");
+      setPrices(result.prices); setNotice("已更新官方价格。新价格用于后续请求，历史估算保留原价格。");
     } catch (err) { setError((err as Error).message); } finally { setSyncing(false); }
   }
   async function clear() {
@@ -179,7 +179,7 @@ export default function UsageStatistics({ managed }: { managed: boolean }) {
     <section className="usage-pricing" aria-label="模型价格">
       <div><h2>模型价格</h2><PriceSnapshotInfo prices={prices} /></div>
       <div className="usage-actions"><button onClick={() => void syncPrices()} disabled={syncing}>
-        {syncing ? <Loader2 className="spin" size={14} /> : <ArrowDownToLine size={14} />}{syncing ? "正在同步…" : "更新价格快照"}
+        {syncing ? <Loader2 className="spin" size={14} /> : <ArrowDownToLine size={14} />}{syncing ? "正在同步…" : "更新价格"}
       </button>{prices && <button aria-expanded={priceOpen} onClick={() => setPriceOpen(!priceOpen)}>价格明细<ChevronDown size={14} /></button>}</div>
     </section>
     {prices && priceOpen && <div className="usage-table-wrap usage-price-table"><PriceTables prices={prices} /></div>}

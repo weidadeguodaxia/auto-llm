@@ -167,7 +167,6 @@ class SyncTests(unittest.IsolatedAsyncioTestCase):
             key = Ed25519PrivateKey.generate()
             pub = Path(folder) / 'price-catalog.pub'
             pub.write_text(public_b64(key))
-            self.enterContext(patch.object(price_feed, 'PUBLIC_KEY_PATH', pub))
             doc = catalog()
             body = envelope(doc, key)
             async def source(request):
@@ -176,7 +175,8 @@ class SyncTests(unittest.IsolatedAsyncioTestCase):
             async def fetch():
                 entered.set()
                 await release.wait()
-                return await price_feed.fetch_prices(transport=httpx.MockTransport(source))
+                with patch.object(price_feed, 'PUBLIC_KEY_PATH', pub):
+                    return await price_feed.fetch_prices(transport=httpx.MockTransport(source))
             url = '/api/usage/prices'
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
                 with patch.object(usage_api, 'fetch_prices', fetch):
@@ -185,14 +185,15 @@ class SyncTests(unittest.IsolatedAsyncioTestCase):
                     try:
                         await asyncio.wait_for(entered.wait(), 2)
                         self.assertEqual((await client.post(url+'/sync')).status_code, 409)
-                        self.assertEqual((await client.get(url)).json(), {'prices': legacy})
+                        self.assertEqual((await client.get(url)).json(), {'prices': price_feed.display_prices(legacy)})
                     finally:
                         release.set()
                         synced = await task
                 self.assertEqual(synced.status_code, 200)
                 self.assertEqual((await client.get(url)).json(), synced.json())
                 snapshot = synced.json()['prices']
-                self.assertEqual(snapshot, {**doc, 'synced_at': snapshot['synced_at']})
+                self.assertEqual(snapshot, price_feed.display_prices({**doc, 'synced_at': snapshot['synced_at']}))
+                self.assertEqual(store.prices(), {**doc, 'synced_at': snapshot['synced_at']})
                 with patch.object(usage_api, 'fetch_prices', fetch):
                     for conflict in (catalog(rate=2), catalog(at='2026-11-17T23:59:59Z')):
                         body = envelope(conflict, key)

@@ -24,7 +24,7 @@ class ImageToolTests(TestCase):
     def test_quote_requires_exactly_one_explicit_image_model(self):
         with patch('backend.quota_pricing.model_rate', return_value=self.rate) as lookup:
             self.assertEqual(tool_quote(self.doc, [{'type': 'function'}, self.tool]), self.rate)
-            lookup.assert_called_once_with(self.doc, 'image-a')
+            lookup.assert_called_once_with(self.doc, 'image-a', allow_reference=False)
             for tools in (None, [], [{}], [False], [{'type': 'image_generation'}],
                           [{**self.tool, 'model': ['image-a']}], [self.tool, self.tool],
                           [self.tool, {'type': 'web_search'}], [{**self.tool, 'svg': {}}],

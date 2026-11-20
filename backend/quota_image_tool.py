@@ -39,7 +39,7 @@ def _declared_model(tools, *, default_model=None):
     return model
 
 
-def tool_quote(document, tools, *, default_model=None):
+def tool_quote(document, tools, *, default_model=None, allow_reference=False):
     from backend.quota_pricing import QuotaPriceError, model_rate
 
     model = _declared_model(tools, default_model=default_model)
@@ -47,7 +47,7 @@ def tool_quote(document, tools, *, default_model=None):
     if implicit:
         return {'kind': 'image', 'model': model, 'gemini_media': True, 'embedded': True}
     try:
-        rate = model_rate(document, model)
+        rate = model_rate(document, model, allow_reference=allow_reference and is_gemini_model(model))
     except QuotaPriceError as error:
         raise QuotaPriceError(f'图像工具模型没有可用图像费率：{error}') from None
     if is_gemini_model(model):

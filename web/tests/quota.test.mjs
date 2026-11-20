@@ -195,9 +195,9 @@ test('官方价仅手动同步，失败保留原价；约定价、候选缺价�
   assert.deepEqual(await priceCells('previous'), ['$0.12', '—', '$0.24', '—', '$1.25']);
   let release; const gate = new Promise(r => { release = r; });
   handlers.set('POST /api/usage/prices/sync', async route => { await gate; return route.fulfill({ status: 502, json: { detail: '模拟同步失败' } }); });
-  await btn('更新价格快照').click(); assert.ok(await btn('更新价格快照').isDisabled()); release();
+  await btn('更新价格').click(); assert.ok(await btn('更新价格').isDisabled()); release();
   await page.getByRole('alert').filter({ hasText: '模拟同步失败' }).waitFor(); await text('$0.12').waitFor();
-  await write('更新价格快照', 'POST', '/api/usage/prices/sync', {}, () => { Object.assign(data.official_prices.models, {
+  await write('更新价格', 'POST', '/api/usage/prices/sync', {}, () => { Object.assign(data.official_prices.models, {
     fresh: { input: '12.3', output: '68', cache_write: '999', cache_write_30m: '1.50', cache_write_12h: '3.00' },
     partial: { input: '1', output: '2', cache_write: '999', cache_write_30m: null, cache_write_12h: '0' },
   }); });
@@ -218,26 +218,19 @@ test('官方价仅手动同步，失败保留原价；约定价、候选缺价�
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
 });
 
-test('缺价按基础模型去重，匹配到的参考价仅在管理员保存后成为约定价', async t => {
-  const { page, open, btn, field, data, writes, write } = await setup(t);
-  const base = 'gemini-4-neon', prices = { input: '3', output: '15', cached_input: '0.15', cache_write: null };
-  data.missing_models = [base + '-low', base + '-high', 'gemini-4-carbon'];
-  data.required_missing_models = [base + '-low', base + '-high'];
-  data.suggested_base_rates = [{ model: base, ...prices }];
+test('自动匹配的基础模型无需保存，未定价候选仍阻止启用', async t => {
+  const { page, open, btn, field, data, writes } = await setup(t);
+  const base = 'claude-opus-5-5';
+  data.reference_priced_models = [base];
+  data.missing_models = ['gemini-4-hydrogen-tiered-high', 'gemini-4-hydrogen-tiered-xhigh'];
+  data.required_missing_models = [...data.missing_models];
   await open();
-  await page.getByText(/^配置模型未匹配结算价：gemini-4-neon、gemini-4-carbon。/).waitFor();
+  await page.getByText(/^已自动匹配套餐结算参考价：claude-opus-5-5。/).waitFor();
+  await page.getByText(/^配置模型未匹配结算价：gemini-4-hydrogen-tiered。/).waitFor();
   assert.ok(await btn('开启全局额度拦截').isDisabled());
-  await btn('模型费率').click(); await field('管理费率').selectOption(base);
-  assert.equal(await field('模型名称').inputValue(), base);
-  assert.equal(await field('缓存读取').inputValue(), prices.cached_input);
-  assert.equal(await field('缓存写入').inputValue(), '');
+  await btn('模型费率').click();
+  assert.equal(await field('管理费率').locator('option').filter({ hasText: base }).count(), 0);
   assert.deepEqual(writes, []);
-  await field('输入').fill('2.5');
-  await write('保存费率', 'PUT', '/api/quota/rates/' + base, { ...prices, input: '2.5' }, () => {
-    data.missing_models = ['gemini-4-carbon']; data.required_missing_models = []; data.suggested_base_rates = [];
-    data.has_usable_rate = true; data.rates.push({ model: base, ...prices, input: '2.5' });
-  });
-  assert.equal(await field('输入').inputValue(), '2.5');
 });
 
 test('写入响应失败时不假定未生效，不重放；只读刷新后显示服务端状态', async t => {
@@ -293,7 +286,7 @@ test('使用统计从本机读取快照，显式同步后采用响应中的新�
   await btn('价格明细').click(); await checkImageSnapshot(page);
   await text(`快照版本：${imageSnapshot.version} · 文本模型 0 个 · 图像模型 1 个`).waitFor(); assert.deepEqual(writes, []);
   handlers.set('POST /api/usage/prices/sync', route => route.fulfill({ json: { prices: { ...imageSnapshot, version: 'fixture-02', image_models: {}, image_price_note: '本版未收录图像报价。' } } }));
-  await btn('更新价格快照').click(); await text('快照版本：fixture-02 · 文本模型 0 个 · 图像模型 0 个').waitFor();
+  await btn('更新价格').click(); await text('快照版本：fixture-02 · 文本模型 0 个 · 图像模型 0 个').waitFor();
   await text('本版未收录图像报价。').waitFor(); assert.equal(await page.getByRole('table', { name: /图像报价/ }).count(), 0);
   assert.deepEqual(writes, [{ path: '/api/usage/prices/sync', method: 'POST', body: {}, csrf: 'offline-csrf' }]);
 });

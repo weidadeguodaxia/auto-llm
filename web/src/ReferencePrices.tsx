@@ -60,7 +60,7 @@ export default function ReferencePrices() {
   const size = 50, pages = Math.max(1, Math.ceil(filtered.length / size)), current = Math.min(page, pages - 1);
   return <section aria-label="多厂商参考价格">
     <details open={opened} onToggle={e => setOpened(e.currentTarget.open)}><summary>查看多厂商参考价格（models.dev）</summary>
-      <p className="muted">第三方参考数据，随应用版本更新；不自动用于使用统计估价或套餐额度扣减。实际价格可能因平台、上下文、模态、时段及其他条件不同而变化。厂商不明确时不猜测。</p>
+      <p className="muted">第三方参考数据，随应用版本更新。套餐额度只会自动采用厂商直供目录中可明确匹配的 Claude、Gemini 标准 Token 费率；其它报价仅供查阅。实际账单以所用上游为准。</p>
       {error && <p role="alert">{error}</p>}
       {!data && !error && <p>正在加载参考价格…</p>}
       {data && <><p>来源：<a href={data.source} target="_blank" rel="noreferrer">models.dev</a> · 采集时间：{new Date(data.collected_at).toLocaleString("zh-CN", { hour12: false })} · 单位：美元 / 百万 token</p>

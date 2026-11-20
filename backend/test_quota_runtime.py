@@ -69,14 +69,14 @@ class QuotaRuntimeTests(AccessApiFixture):
         quota_pricing.set_rate(self.usage, base + '-high', RATE)
         await self.login()
         summary = (await self.client.get('/api/quota')).json()
-        self.assertIn(base + '-low', summary['missing_models'])
+        self.assertNotIn(base + '-low', summary['missing_models'])
         self.assertNotIn(base + '-high', summary['missing_models'])
         self.assertNotIn(base, summary['missing_models'])
-        self.assertIn(base, [r['model'] for r in summary['suggested_base_rates']])
+        self.assertIn(base, summary['reference_priced_models'])
         quota_pricing.set_rate(self.usage, base, {**RATE, 'input': str(Decimal(RATE['input']) * 2)})
         updated = (await self.client.get('/api/quota')).json()
         self.assertNotIn(base + '-low', updated['missing_models'])
-        self.assertNotIn(base, [r['model'] for r in updated['suggested_base_rates']])
+        self.assertNotIn(base, updated['reference_priced_models'])
 
         async def respond(request):
             return httpx.Response(200, json={'object': 'response', 'id': 'test', 'status': 'completed',
@@ -90,6 +90,34 @@ class QuotaRuntimeTests(AccessApiFixture):
         high, low = self.rows()
         self.assertEqual((high[0], low[0]), ('settled', 'settled'))
         self.assertGreater(Decimal(low[1]), Decimal(high[1]))
+
+    async def test_claude_variant_auto_matches_in_coverage_enable_and_ledger(self):
+        base = 'claude-opus-5-5'
+        self.config.models.append(main.DemoModel(id='opus', name=base, upstream=base,
+                                  upstream_efforts=['none', 'low', 'medium', 'high'], upstream_bare_none=True, description='fixture'))
+        self.access.update_provider('alpha', {'model_whitelist': ['up-a-sol', 'up-a-luna', base,
+                                    *(f'{base}-{level}' for level in ('low', 'medium', 'high'))]}, self.access.revision)
+        self.config.policies[0].allowed_models.append('opus')
+        self.config_store.save(self.config.model_dump(), expected_revision=1)
+        for model in ('up-a-sol', 'up-a-luna'):
+            quota_pricing.set_rate(self.usage, model, RATE)
+        await self.login()
+        summary = (await self.client.get('/api/quota')).json()
+        self.assertEqual(summary['reference_priced_models'], [base])
+        self.assertFalse(summary['required_missing_models'])
+        self.assertNotIn(base, [r['model'] for r in summary['rates']])
+        response = await self.client.post('/api/quota/enable', headers=self.write_headers, json={'confirm': True})
+        self.assertEqual(response.status_code, 200, response.text)
+
+        async def respond(request):
+            self.assertEqual(json.loads(request.content)['model'], base + '-high')
+            return httpx.Response(200, json={'object': 'response', 'id': 'test', 'status': 'completed',
+                                             'model': base + '-high', 'output': [], 'usage': USAGE})
+
+        self.handler(respond)
+        result = await self.request(model=base, reasoning={'effort': 'high'})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(self.rows(), [('settled', '0.00006')])
 
     async def test_real_ledger_image_direct_and_tool_costs_via_mock_responses(self):
         from backend.test_quota_image_pricing import MODEL, RATES, COST, USAGE as IMAGE_USAGE
@@ -375,10 +403,10 @@ class QuotaRuntimeTests(AccessApiFixture):
     async def test_budget_changed_after_check_rejected_at_admission(self):
         self.enable()
         original = quota_pricing.quote
-        def limit_changed(document, model, body):
+        def limit_changed(document, model, body, **options):
             self.ledger.admit(self.key_id, 'competing')
             self.ledger.settle('competing', 25)
-            return original(document, model, body)
+            return original(document, model, body, **options)
         with patch.object(quota_pricing, 'quote', side_effect=limit_changed):
             response = await self.request()
         self.assertEqual(response.status_code, 429)
