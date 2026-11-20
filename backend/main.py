@@ -1554,6 +1554,9 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
                                   mapping_id=target.id if target is not None else requested_target.mapping_id)
     body = payload.model_dump(exclude_unset=True, exclude={"policy", "allowed_models"})
     body["model"] = route["upstream_model"]
+    if body["model"] == "gemini-4" or body["model"].startswith("gemini-4-"):
+        # Some Gemini 4 gateways impose a lower default when the client omits it.
+        body.setdefault("max_output_tokens", 32768)
     if encoded_effort and isinstance(body.get("reasoning"), dict) and "effort" in body["reasoning"]:
         # This gateway encodes effort in the model ID. Preserve all other reasoning fields.
         body["reasoning"].pop("effort")

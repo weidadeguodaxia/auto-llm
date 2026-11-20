@@ -44,8 +44,40 @@ class PublicModelTests(AccessApiFixture):
             result = await self.post(token, {"model": name, "input": "synthetic"})
             self.assertEqual(result.status_code, 200, result.text)
             self.assertEqual(self.calls[-1].url.host, "beta.example.test")
-            self.assertEqual(json.loads(self.calls[-1].content)["model"], "gemini-4-neon-low")
+            sent = json.loads(self.calls[-1].content)
+            self.assertEqual(sent["model"], "gemini-4-neon-low")
+            self.assertEqual(sent["max_output_tokens"], 32768)
         self.assertEqual((await self.post(token, {"model": "gemini-4-neon-medium", "input": "synthetic"})).status_code, 403)
+
+    async def test_gemini_4_responses_default_applies_to_final_upstream_model(self):
+        self.config.models.append(main.DemoModel(id="argon", name="synthetic-alias", upstream="gemini-4-argon-medium",
+                                                description="synthetic"))
+        self.config.models.append(main.DemoModel(id="non-gemini", name="gemini-4-synthetic-alias", upstream="other-model",
+                                                description="synthetic"))
+        self.config.policies.append(main.Policy(id="gemini", name="synthetic", allowed_models=["argon"],
+                                                tier_models=dict.fromkeys(main.TIERS, "argon"), final_default="argon"))
+        self.config_store.save(self.config.model_dump(), expected_revision=self.config_store.revision)
+        token = (await self.make_key(providers=["beta"], auto=True, policy="gemini"))["api_key"]
+        for model, upstream, stream, limit in (
+            ("synthetic-alias", "gemini-4-argon-medium", True, {}),
+            ("自动优选", "gemini-4-argon-medium", False, {}),
+            ("gemini-4", "gemini-4", False, {}),
+            ("gemini-4-hydrogen-tiered-xhigh", "gemini-4-hydrogen-tiered-xhigh", False, {}),
+            ("gemini-4-carbon-high", "gemini-4-carbon-high", True, {"max_output_tokens": 1024}),
+            ("gemini-4-neon", "gemini-4-neon", False, {"max_output_tokens": None}),
+            ("gemini-4-synthetic-alias", "other-model", False, {}),
+            ("gemini-3-flash", "gemini-3-flash", False, {}),
+            ("gemini-40-flash", "gemini-40-flash", False, {}),
+        ):
+            with self.subTest(model=model, stream=stream, limit=limit):
+                response = await self.post(token, {"model": model, "input": "synthetic", "stream": stream, **limit})
+                self.assertEqual(response.status_code, 200, response.text)
+                sent = json.loads(self.calls[-1].content)
+                self.assertEqual(sent["model"], upstream)
+                if not limit and model in ("gemini-4-synthetic-alias", "gemini-3-flash", "gemini-40-flash"):
+                    self.assertNotIn("max_output_tokens", sent)
+                else:
+                    self.assertEqual(sent["max_output_tokens"], limit.get("max_output_tokens", 32768))
 
     async def test_invalid_pairs_rejected_and_other_keys_keep_their_route(self):
         original = await self.make_key()
