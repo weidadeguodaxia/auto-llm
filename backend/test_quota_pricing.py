@@ -61,6 +61,47 @@ class QuotaPriceTests(TestCase):
             RATE['input'],
         )
 
+    def test_gemini_images_share_text_token_rates_without_double_counting(self):
+        base = 'gemini-4-neon'
+        model = base + '-medium'
+        body = {'input': [{'type': 'input_image'}]}
+        usage = {'input_tokens': 100, 'output_tokens': 50, 'total_tokens': 150,
+                 'input_tokens_details': {'text_tokens': 40, 'image_tokens': 60, 'cached_tokens': 20},
+                 'output_tokens_details': {'text_tokens': 20, 'image_tokens': 20, 'reasoning_tokens': 10}}
+        cost = Decimal('0.000705')  # 80*2.5 + 20*0.25 + 50*10
+        for prices in ({'models': {base: RATE}}, {'contract_rates': {base: RATE}},
+                       {'contract_rates': {model: RATE}}):
+            with self.subTest(prices=prices):
+                self.assertEqual(charge(quote(prices, model, body), {'usage': usage}), cost)
+                self.assertEqual(charge(quote(prices, model, {}), {'usage': {
+                    'input_tokens': 100, 'output_tokens': 50, 'input_tokens_details': {'cached_tokens': 20},
+                }}), cost)
+        rate = quote({'contract_rates': {base: RATE}}, model, body)
+        for detail in ({'image_tokens': 51}, {'image_tokens': False}, {'audio_tokens': 1}):
+            with self.subTest(detail=detail), self.assertRaises(QuotaPriceError):
+                charge(rate, {'usage': {**usage, 'output_tokens_details': detail}})
+        with self.assertRaises(QuotaPriceError):
+            charge(rate, {'usage': {**usage, 'input_tokens_details': {'image_tokens': 101, 'cached_tokens': 20}}})
+        with self.assertRaises(QuotaPriceError):
+            charge(rate, {'usage': {**usage, 'input_tokens_details': {'image_tokens': 60}}})
+        with self.assertRaises(QuotaPriceError):
+            quote({'contract_rates': {'other-model': RATE}}, 'other-model', body)
+        with self.assertRaises(QuotaPriceError):
+            quote({}, 'gemini-unpriced', body)
+
+    def test_explicit_gemini_image_tool_uses_its_own_text_tariff(self):
+        from backend.test_quota_image_pricing import USAGE as IMAGE_USAGE
+        tool = {'type': 'image_generation', 'model': 'gemini-2.5-flash-image'}
+        doc = {**DOC, 'contract_rates': {tool['model']: {'input': '1', 'cached_input': '0.1', 'output': '3'}}}
+        rate = quote(doc, 'text-a', {'tools': [tool]})
+        response = {'status': 'completed', 'output': [{'type': 'image_generation_call', 'status': 'completed'}],
+                    'tools': [tool], 'tool_usage': {'image_gen': IMAGE_USAGE},
+                    'usage': {'input_tokens': 100, 'output_tokens': 40, 'input_tokens_details': {'cached_tokens': 0}}}
+        # Main 100*2.5 + 40*10, tool 90*1 + 10*0.1 + 40*3.
+        self.assertEqual(charge(rate, response), Decimal('0.000861'))
+        with self.assertRaises(QuotaPriceError):
+            charge(rate, {**response, 'tool_usage': {}})
+
     def test_signed_fast_tariff_short_long_fallback_and_missing_tier(self):
         from backend.price_feed import bundled_prices
         doc = bundled_prices()

@@ -197,6 +197,7 @@ class UsageCapture:
     def outbound(self, body):
         """Pin official tier/tool rates after routing; never keep the request body."""
         from backend.pricing import catalog_name
+        from backend.gemini_efforts import is_gemini_model
         from backend.quota_pricing import QuotaPriceError, quote
         from backend.vision_inputs import media_types
 
@@ -210,7 +211,7 @@ class UsageCapture:
         tool = isinstance(tools, list) and any(isinstance(t, dict) and t.get("type") == "image_generation" for t in tools)
         fast = body.get('service_tier') in ('fast', 'priority')
         search = isinstance(tools, list) and any(isinstance(t, dict) and t.get('type') == 'web_search' for t in tools)
-        if not dedicated and not tool and not fast and not search and not media_types(body.get('input')):
+        if not dedicated and not tool and not fast and not search and not is_gemini_model(model) and not media_types(body.get('input')):
             return  # Ordinary text statistics keep their existing estimation rules.
         self.fields["price_version"] = document.get("version")
         if search:
@@ -229,6 +230,11 @@ class UsageCapture:
             return
         if not search:
             self.fields["cost_note"] = "缺少可核对的 Fast 终止用量或实际等级，无法估价" if fast else "缺少可核对的图像终止用量，无法估价"
+
+    def pin_gemini_quota_rate(self, rate):
+        if rate and (rate.get("gemini_media") or rate.get("image_tool", {}).get("gemini_media")):
+            self.pinned_rate = rate
+            self.fields["cost_note"] = "缺少可核对的 Gemini 终止用量，无法估价"
 
     def request(self, payload):
         self.fields.update(requested_model=clean(payload.model), request_type="stream" if payload.stream else "sync")
@@ -294,6 +300,9 @@ class UsageCapture:
             return
         if "web_search" in rate:
             self.fields["cost_note"] = "按模型 Token 和实际计费搜索次数估算（USD），非上游账单"
+            return
+        if rate.get("gemini_media") or rate.get("image_tool", {}).get("gemini_media"):
+            self.fields["cost_note"] = "Gemini 图文按模型文本 Token 费率估算（USD），非上游账单"
             return
         if rate.get("vision_input"):
             self.fields["cost_note"] = "按模型总输入（含图文）、缓存和输出 Token 估算（USD），非上游账单"

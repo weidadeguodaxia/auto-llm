@@ -1,4 +1,4 @@
-"""Recognized Gemini upstream IDs that encode reasoning effort in their suffix."""
+"""Gemini wire IDs and recognized reasoning-effort suffixes."""
 
 # Gemini 4 effort slugs listed by Google Antigravity's `agy models` example:
 # https://antigravity.google/docs/cli/headless/#select-a-model-effort-or-agent
@@ -11,6 +11,10 @@ _GEMINI_EFFORT_SUFFIXES = {
     'gemini-4-carbon': ('low', 'medium', 'high'),
     'gemini-4-argon': ('low', 'medium', 'high'),
 }
+
+
+def is_gemini_model(model: str) -> bool:
+    return model.startswith('gemini-')
 
 
 def gemini_effort_levels(base: str | None) -> tuple[str, ...]:

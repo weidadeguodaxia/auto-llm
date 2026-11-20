@@ -1,6 +1,8 @@
 """Price only the hosted image tool; Responses base-model usage belongs to the caller."""
 from decimal import Decimal
 
+from backend.gemini_efforts import is_gemini_model
+
 
 def _reject(reason):
     from backend.quota_pricing import QuotaPriceError
@@ -15,7 +17,7 @@ def _check_options(item):
         _reject('图像工具存在未计价的输出格式或附加费用')
 
 
-def _declared_model(tools):
+def _declared_model(tools, *, default_model=None):
     if not isinstance(tools, list):
         _reject('缺少图像工具声明')
     model = None
@@ -27,9 +29,9 @@ def _declared_model(tools):
         if item.get('type') != 'image_generation' or model is not None:
             _reject('只支持唯一的原生图像工具，不支持其他托管工具')
         _check_options(item)
-        if 'model' not in item:
+        if 'model' not in item and default_model is None:
             _reject('图像工具须显式指定模型')
-        model = item.get('model')
+        model = item.get('model', default_model)
         if not isinstance(model, str) or not model or model.strip() != model:
             _reject('图像工具的 model 必须为非空且首尾无空白的字符串')
     if model is None:
@@ -37,14 +39,20 @@ def _declared_model(tools):
     return model
 
 
-def tool_quote(document, tools):
+def tool_quote(document, tools, *, default_model=None):
     from backend.quota_pricing import QuotaPriceError, model_rate
 
-    model = _declared_model(tools)
+    model = _declared_model(tools, default_model=default_model)
+    implicit = default_model is not None and any(t.get('type') == 'image_generation' and 'model' not in t for t in tools)
+    if implicit:
+        return {'kind': 'image', 'model': model, 'gemini_media': True, 'embedded': True}
     try:
         rate = model_rate(document, model)
     except QuotaPriceError as error:
         raise QuotaPriceError(f'图像工具模型没有可用图像费率：{error}') from None
+    if is_gemini_model(model):
+        text = {k: rate[k] for k in ('input', 'cached_input', 'output')}
+        return {'kind': 'image', 'model': model, 'gemini_media': True, 'text': text, 'image': dict(text)}
     if rate.get('kind') != 'image' or rate.get('model') not in document.get('image_models', {}):
         _reject('工具模型没有独立的图像费率')
     # A dated snapshot may inherit its base rate. Pin the actual declaration too:
@@ -91,8 +99,9 @@ def tool_charge(image_rate, response) -> Decimal:
     model = image_rate.get('tool_model', image_rate.get('model'))
     if image_rate.get('kind') != 'image' or not isinstance(model, str) or not model:
         _reject('缺少工具模型的独立报价')
+    embedded = image_rate.get('embedded', False)
     echoed = 'tools' in response
-    if echoed and _declared_model(response['tools']) != model:
+    if echoed and _declared_model(response['tools'], default_model=model if embedded else None) != model:
         _reject('响应声明的图像工具与报价不一致')
     called = False
     for item in response['output']:
@@ -107,13 +116,20 @@ def tool_charge(image_rate, response) -> Decimal:
             _reject('图像工具调用未成功完成')
         # Official call items have no model field. Use the echoed tool (never
         # response.model, which identifies the text model); reject conflicting evidence.
-        if item.get('model', model if echoed else None) != model:
+        if item.get('model', model if echoed or embedded else None) != model:
             _reject('不能确认实际图像工具模型')
         called = True
 
     families = response.get('tool_usage', {})
     if not isinstance(families, dict) or families.keys() - {'image_gen', 'web_search'}:
         _reject('工具用量含未知计费项')
+    if embedded:
+        from backend.quota_pricing import _count, _empty_tools
+        usage = response.get('usage')
+        if not _empty_tools(families) or (called and (
+                not isinstance(usage, dict) or not _count(usage.get('output_tokens')))):
+            _reject('未指定工具模型的 Gemini 生图只能按主模型总用量结算')
+        return Decimal(0)  # Already billed in the model's input/output totals.
     if 'web_search' in families:
         search = families['web_search']
         if (not isinstance(search, dict) or search.keys() != {'num_requests'} or

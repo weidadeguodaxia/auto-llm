@@ -38,7 +38,7 @@ from backend.access_store import AccessStore, AccessStoreError
 from backend.key_vault import KeyVault
 from backend.access_runtime import AUTOMATIC_MODEL, catalog as virtual_catalog
 from backend.access_runtime import effort_default, effort_families, effort_groups, mapping_target, mapping_upstream, model_id, permitted_targets, public_model_id, resolve_direct_target, validate_references
-from backend.gemini_efforts import valid_gemini_efforts
+from backend.gemini_efforts import is_gemini_model, valid_gemini_efforts
 from backend.usage import UsageStore, UsageMiddleware, clean
 from backend.quota import QuotaStore
 from backend.quota_runtime import RequestQuota
@@ -1570,7 +1570,7 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
             if isinstance(tool, dict) and tool.get("type") == "image_generation" and "model" not in tool:
                 if default_image_model:
                     tool["model"] = default_image_model
-                elif quota is not None:
+                elif quota is not None and not is_gemini_model(body["model"]):
                     raise HTTPException(422, {"code": "quota_price_unavailable",
                                               "message": "未配置默认生图模型；请配置 AUTO_LLM_DEFAULT_IMAGE_MODEL 或显式指定图像工具模型"})
     if capture is not None:
@@ -1587,6 +1587,8 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
             upstream = await proxy.open_stream(base_url, api_key, body, payload.model, quota=quota)
             upstream._decoder.usage_capture = capture
             upstream._decoder.route_capture = route_capture
+            if capture is not None and quota is not None:
+                capture.pin_gemini_quota_rate(quota.rate)
             response = ManagedStreamingResponse(upstream, observation)
             if quota is not None:
                 response.headers.update(quota.headers)
@@ -1606,6 +1608,8 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
                 if quota is not None:
                     await quota.finish()
     if capture is not None:
+        if quota is not None:
+            capture.pin_gemini_quota_rate(quota.rate)
         capture.event(result.body)
     if route_capture is not None:
         route_capture.event(result.body)

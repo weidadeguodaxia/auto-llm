@@ -123,6 +123,45 @@ class QuotaRuntimeTests(AccessApiFixture):
         self.assertEqual((await self.request(tools=tools)).status_code, 200)
         self.assertEqual(len(self.calls), 6)
 
+    async def test_gemini_image_input_and_implicit_image_output_settle_at_text_rate(self):
+        from backend.test_quota_image_pricing import USAGE as IMAGE_TOOL_USAGE
+
+        model = 'gemini-4-neon-medium'
+        self.enable(priced=False)
+        self.access.update_provider('alpha', {'model_whitelist': ['up-a-sol', 'up-a-luna', model]}, self.access.revision)
+        quota_pricing.set_rate(self.usage, 'gemini-4-neon', RATE)
+        media = [{'role': 'user', 'content': [{'type': 'input_image', 'image_url': 'data:image/png;base64,eA=='}]}]
+        tool = {'type': 'image_generation'}
+        separate_usage = {}
+
+        async def respond(request):
+            body = json.loads(request.content)
+            self.assertEqual(body['model'], model)
+            self.assertEqual(body['input'], media)
+            self.assertEqual(body['tools'], [tool])  # No upstream tool-model injection.
+            result = {'usage': {**USAGE, 'input_tokens_details': {'cached_tokens': 0, 'image_tokens': 4},
+                                'output_tokens_details': {'image_tokens': 2}},
+                      'output': [{'type': 'image_generation_call', 'status': 'completed'}],
+                      'tool_usage': separate_usage}
+            if body.get('stream'):
+                return httpx.Response(200, content=response_event(model=model, **result),
+                                      headers={'content-type': 'text/event-stream'})
+            return httpx.Response(200, json={'object': 'response', 'id': 'test', 'status': 'completed',
+                                              'model': model, **result})
+
+        self.handler(respond)
+        for stream in (False, True):
+            response = await self.request(model=model, input=media, stream=stream, tools=[tool])
+            self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.rows(), [('settled', AMOUNT)] * 2)
+        with closing(self.usage.connect()) as db:
+            records = db.execute('SELECT cost_usd,cost_note FROM requests ORDER BY rowid').fetchall()
+            self.assertEqual([r['cost_usd'] for r in records], [float(AMOUNT)] * 2)
+            self.assertTrue(all('Gemini' in r['cost_note'] for r in records))
+        separate_usage['image_gen'] = IMAGE_TOOL_USAGE
+        self.assertEqual((await self.request(model=model, input=media, tools=[tool])).status_code, 200)
+        self.assertEqual(self.rows()[-1], ('pending', None))  # Never double charge an unattributed bucket.
+
     async def test_default_image_model_is_forwarded_and_priced_without_changing_route(self):
         from backend.test_quota_image_pricing import MODEL, RATES, COST, USAGE as IMAGE_USAGE
 

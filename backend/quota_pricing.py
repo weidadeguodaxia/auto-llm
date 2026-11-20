@@ -6,7 +6,7 @@ from decimal import Decimal, InvalidOperation
 import json
 
 from backend.vision_inputs import media_types, uses_vision_input_rate
-from backend.gemini_efforts import gemini_effort_base
+from backend.gemini_efforts import gemini_effort_base, is_gemini_model
 from backend.pricing import catalog_name
 from backend.sqlite_writer import open_database
 
@@ -97,7 +97,7 @@ def model_rate(document, model):
     document = document or {}
     official = document.get('models', {})
     name = catalog_name(document, model)
-    if name in document.get('image_models', {}):
+    if not is_gemini_model(model) and name in document.get('image_models', {}):
         return _image_rate(document['image_models'][name], name)
     if name in official:
         def normalize(raw):
@@ -126,6 +126,9 @@ _HOSTED = {'image_generation', 'web_search', 'web_search_preview', 'file_search'
 
 def quote(document, upstream_model, body):
     rate = model_rate(document, upstream_model)
+    gemini = is_gemini_model(upstream_model)
+    if gemini:
+        rate['gemini_media'] = True
     tier = body.get('service_tier', 'default')
     if tier in ('priority', 'fast'):
         from backend.price_feed import fast_prices
@@ -149,7 +152,8 @@ def quote(document, upstream_model, body):
         raise UnsupportedMedia('此 Responses 路由不支持原生音频输入；请先转写为文本')
     if media & {'input_video', 'video_url'}:
         raise UnsupportedMedia('此 Responses 路由不支持原生视频输入；请提交关键帧图片或字幕')
-    if media and not is_image and (not vision or rate['contract'] or rate.get('fast', {}).get('contract')):
+    if media and not is_image and not (gemini and 'input_file' not in media) and (
+            not vision or rate['contract'] or rate.get('fast', {}).get('contract')):
         label = '文件' if 'input_file' in media else '图片'
         raise QuotaPriceError(f'此模型没有可核实的{label}输入费率；请选择支持视觉输入的模型')
     if is_image and 'input_file' in media:
@@ -165,7 +169,7 @@ def quote(document, upstream_model, body):
         kind = item['type']
         if kind == 'image_generation' and not is_image:
             from backend.quota_image_tool import tool_quote
-            rate['image_tool'] = tool_quote(document, tools)
+            rate['image_tool'] = tool_quote(document, tools, default_model=upstream_model if gemini else None)
         elif kind == 'web_search' and not is_image:
             from backend.quota_web_search import quote as search_quote
             rate['web_search'] = search_quote(upstream_model, tools)
@@ -284,6 +288,7 @@ def charge(rate, upstream_response_body, *, saw_search=False):
     if isinstance(response, dict) and response.get('object') != 'response' and 'response' in response:
         response = response['response']
     vision_input = rate.get('vision_input', False)
+    gemini = rate.get('gemini_media', False)
     search_price = rate.get('web_search')
     actual = response.get('service_tier') if isinstance(response, dict) else None
     if actual in ('fast', 'priority') and 'fast' in rate:
@@ -309,22 +314,27 @@ def charge(rate, upstream_response_body, *, saw_search=False):
     if 'image_tool' in rate:
         from backend.quota_image_tool import tool_charge
         extra = tool_charge(rate['image_tool'], response)
+    elif gemini and search_price is None and not _empty_tools(response.get('tool_usage')):
+        raise QuotaPriceError('Gemini 响应包含未归属的独立工具用量')
     details = usage.get('input_tokens_details', {})
     out_details = usage.get('output_tokens_details', {})
     if not isinstance(details, dict) or not isinstance(out_details, dict):
         raise QuotaPriceError('用量明细无效')
     inp, out = _count(usage.get('input_tokens')), _count(usage.get('output_tokens'))
-    if any(d.get(k) for k in ('audio_tokens', 'video_tokens') for d in (details, out_details)) or out_details.get('image_tokens'):
+    if any(d.get(k) for k in ('audio_tokens', 'video_tokens') for d in (details, out_details)) or (
+            not gemini and out_details.get('image_tokens')):
         raise QuotaPriceError('存在未定价的音视频或图像输出用量')
-    if not vision_input and details.get('image_tokens'):
+    if not (vision_input or gemini) and details.get('image_tokens'):
         raise QuotaPriceError('未报价的图像输入用量')
-    if vision_input:
+    if vision_input or gemini:
         images = _count(details.get('image_tokens', 0))
         text = _count(details.get('text_tokens', 0))
         if (images > inp or text > inp or ('text_tokens' in details and 'image_tokens' in details and text + images != inp)):
             raise QuotaPriceError('图文输入分项与总量不一致')
         if 'total_tokens' in usage and _count(usage['total_tokens']) != inp + out:
             raise QuotaPriceError('总 Token 与输入输出用量不一致')
+    if gemini and _count(out_details.get('image_tokens', 0)) + _count(out_details.get('text_tokens', 0)) > out:
+        raise QuotaPriceError('图文输出分项超过总输出用量')
     # cached and write tokens are disjoint subsets of total input under this contract.
     cached = _count(details.get('cached_tokens'))
     write = _count(details.get('cache_write_tokens', usage.get('cache_creation_input_tokens', 0)))
