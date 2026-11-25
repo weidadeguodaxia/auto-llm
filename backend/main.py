@@ -1593,6 +1593,11 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
             upstream = await proxy.open_stream(base_url, api_key, body, payload.model, quota=quota)
             upstream._decoder.usage_capture = capture
             upstream._decoder.route_capture = route_capture
+            upstream._decoder.codex_images = (
+                "codex" in request.headers.get("originator", "").lower()
+                or "codex" in request.headers.get("user-agent", "").lower()
+                or request.headers.get("x-autollm-image-delivery") == "1"
+            )
             if capture is not None and quota is not None:
                 capture.pin_gemini_quota_rate(quota.rate)
             response = ManagedStreamingResponse(upstream, observation)

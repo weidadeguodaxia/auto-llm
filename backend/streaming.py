@@ -44,6 +44,49 @@ class SSEDecoder:
         self.usage_capture = None
         self.route_capture = None
         self.quota = quota
+        self.codex_images = False
+        self._image_added: set[str] = set()
+        self._image_done: set[str] = set()
+
+    def _image_events(self, body: dict) -> list[bytes]:
+        """Codex persists output-item events, not images found only in the terminal summary."""
+        kind = body["type"]
+        item = body.get("item")
+        if isinstance(item, dict) and item.get("type") == "image_generation_call":
+            ident = item.get("id")
+            if isinstance(ident, str) and 0 < len(ident) <= 512:
+                if len(self._image_added) + len(self._image_done) >= 4096:
+                    self.codex_images = False  # Preserve upstream events; don't grow state indefinitely.
+                    return []
+                if kind == "response.output_item.added":
+                    self._image_added.add(ident)
+                elif kind == "response.output_item.done" and item.get("status") == "completed" and item.get("result"):
+                    self._image_done.add(ident)
+        if kind != "response.completed":
+            return []
+        frames = []
+        sequence = max(self.sequence_number + 1, body.get("sequence_number")
+                       if type(body.get("sequence_number")) is int else 0)
+        for index, image in enumerate(body["response"]["output"]):
+            if not isinstance(image, dict) or image.get("type") != "image_generation_call":
+                continue
+            ident = image.get("id")
+            if (not isinstance(ident, str) or not 0 < len(ident) <= 512 or ident in self._image_done
+                    or image.get("status") != "completed" or not isinstance(image.get("result"), str)
+                    or not image["result"]):
+                continue
+            events = []
+            if ident not in self._image_added:
+                events.append(("response.output_item.added", {**image, "result": None, "status": "in_progress"}))
+            events.append(("response.output_item.done", image))
+            for name, value in events:
+                frame = {"type": name, "sequence_number": sequence, "output_index": index, "item": value}
+                frames.append(b"event: " + name.encode() + b"\ndata: " + _json_bytes(frame) + b"\n\n")
+                sequence += 1
+            self._image_done.add(ident)
+        if frames:
+            body["sequence_number"] = sequence
+        return frames
 
     def feed(self, chunk: bytes):
         offset = 0
@@ -114,8 +157,6 @@ class SSEDecoder:
         if event_type not in ("", "message", kind):
             raise ProxyError(502, "invalid_response")
         sequence = body.get("sequence_number")
-        if type(sequence) is int and sequence >= 0:
-            self.sequence_number = max(self.sequence_number, sequence)
         response = body.get("response")
         if self.quota is not None and observes_search(body):
             self.quota.saw_search = True
@@ -128,6 +169,9 @@ class SSEDecoder:
                 raise ProxyError(502, "invalid_response")
             if self.quota is not None:
                 self.quota.terminal(response)
+        prefix = self._image_events(body) if self.codex_images else []
+        if type(body.get("sequence_number")) is int:
+            self.sequence_number = max(self.sequence_number, body["sequence_number"])
         if isinstance(response, dict):
             if response.get("object") == "response" and "model" in response:
                 response["model"] = self.public_model
@@ -177,7 +221,7 @@ class SSEDecoder:
         if kind in _TERMINAL or is_error:
             self.terminal_outcome = _TERMINAL.get(kind, "failed")
             self.terminal_error_code = "upstream_error" if is_error or is_failure else None
-        return b"\n".join(output) + b"\n\n", kind in _TERMINAL or is_error
+        return b"".join([*prefix, b"\n".join(output), b"\n\n"]), kind in _TERMINAL or is_error
 
 
 class OwnedStream:

@@ -58,6 +58,8 @@ export AUTO_LLM_MODE=managed
 
 2026-11-15 使用 Codex CLI 0.164.0 完成真实 Jev 四档定向选模及业务调用，也验证了自动优选的工具续轮；具体条件见 [可复跑实例](examples/codex-auto-selection/README.md) 和 [实测结果](examples/codex-auto-selection/RESULTS.md)。这些定向结果不代表所有上游、图片生成、故障回退或客户端场景均已验收。
 
+Codex 用 API Key 生图后只显示“已完成”？见[在聊天正文显示原图](docs/codex-image-delivery.md)，需在 Codex 执行主机启用一次。
+
 Codex Desktop 模型选择器为空时，按 [分层诊断说明](docs/codex-desktop-diagnostics.md) 采样并生成脱敏报告。后端 `model/list` 能解析目录不等于桌面过滤正确；当前使用说明和相关已验证条件见 [管理与业务代理](docs/managed.md) 及 [部署历史](docs/deployment-history.md)。
 
 ## 开发与验证
