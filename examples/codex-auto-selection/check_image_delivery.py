@@ -23,7 +23,30 @@ from backend.test_streaming_api import response_event, sse
 PNG = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAEElEQVR4nGNgGAWjYBTAAAADEAABPywr7AAAAABJRU5ErkJggg=='
 
 
-async def run():
+async def read_items(codex, env, work, thread):
+    """Read the persisted conversation through the desktop protocol, not raw rollout text."""
+    p = await asyncio.create_subprocess_exec(codex, 'app-server', '--stdio', env=env, cwd=work,
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    async def request(i, method, params):
+        p.stdin.write((json.dumps({'id':i,'method':method,'params':params})+'\n').encode())
+        await p.stdin.drain()
+        while True:
+            reply = json.loads(await asyncio.wait_for(p.stdout.readline(),10))
+            if reply.get('id') == i:
+                return reply['result']
+    try:
+        await request(1,'initialize',{'clientInfo':{'name':'fixture','version':'1'},
+                                      'capabilities':{'experimentalApi':True}})
+        p.stdin.write(b'{"method":"initialized","params":{}}\n')
+        result = await request(2,'thread/read',{'threadId':thread,'includeTurns':True})
+        turns = result['thread']['turns']
+        assert len(turns) == 1
+        return turns[0]['items']
+    finally:
+        p.terminate(); await p.wait()
+
+
+async def run(quiet=False):
     path = os.environ['PATH']
     codex = shutil.which('codex')
     if not codex:
@@ -34,7 +57,7 @@ async def run():
         with tempfile.TemporaryDirectory() as temp:
             home, work = Path(temp) / 'codex', Path(temp) / 'work'
             home.mkdir(); work.mkdir()
-            delivery.install(home, 'auto_llm')
+            delivery.install(home, 'auto_llm', quiet=quiet)
             calls = []
 
             def upstream(request):
@@ -46,6 +69,11 @@ async def run():
                     text = 'Mock generation completed.'
                     output.append({'type': 'image_generation_call', 'id': 'ig_fixture', 'status': 'completed',
                                    'revised_prompt': 'synthetic', 'result': PNG})
+                elif number == 2 and quiet:
+                    results = [str(i['output']) for i in payload['input'] if i.get('type')=='function_call_output']
+                    links = re.findall(r'!\[生成的图片\]\([^\n)]+\)', '\n'.join(results))
+                    assert len(links) == 1, f'expected a real export result: {results!r}'
+                    text = links[0]
                 elif number == 2:
                     # Echo the hook-provided Markdown from the actual Codex continuation; do not invent a path.
                     texts = [p['text'] for i in payload['input'] if i.get('role') == 'user'
@@ -58,11 +86,21 @@ async def run():
                 calls.append(text)
                 message = {'type':'message','id':f'msg_{number}','role':'assistant','status':'completed',
                            'content':[{'type':'output_text','text':text,'annotations':[]}]}
+                if quiet and number == 1:
+                    # Simulate a model following the actual per-turn developer instruction.
+                    # It gets neither the installation path nor the rollout filename from the fixture.
+                    context = '\n'.join(p['text'] for i in payload['input'] if i.get('role')=='developer'
+                                        for p in i.get('content',[]) if p.get('type')=='input_text')
+                    cmd, = re.findall(r'^([^\n]+ --export-turn [^\n]+\.jsonl)$',context,re.M)
+                    message = {'type':'function_call','id':'fc_export','call_id':'call_export','name':'exec_command',
+                               'arguments':json.dumps({'cmd':cmd}), 'status':'completed'}
                 rid = f'resp_fixture_{number}'
                 wire = response_event('response.created', response_id=rid)
+                partial = {**message, 'status':'in_progress',
+                           **({'content':[]} if message['type']=='message' else {'arguments':''})}
                 for status in ['added', 'done']:
                     wire += sse('response.output_item.' + status, sequence_number=1 if status == 'added' else 2,
-                                output_index=len(output), item=message if status == 'done' else {**message, 'content': [], 'status': 'in_progress'})
+                                output_index=len(output), item=message if status == 'done' else partial)
                 wire += response_event(response_id=rid, output=[*output, message], usage={'input_tokens':1,'output_tokens':1,'total_tokens':2})
                 return httpx.Response(200, content=wire, headers={'content-type':'text/event-stream'})
 
@@ -78,12 +116,15 @@ async def run():
                        'HTTPS_PROXY':'http://127.0.0.1:1','HTTP_PROXY':'http://127.0.0.1:1','ALL_PROXY':'http://127.0.0.1:1'}
                 final = work/'final.txt'
                 # Only the throwaway CODEX_HOME contains hooks. Never change the user's trust database.
+                writable = home/'visualizations'
+                writable.mkdir()
+                perms = ['-s','workspace-write','--add-dir',str(writable)] if quiet else ['-s','read-only']
                 p = await asyncio.create_subprocess_exec(codex, 'exec', '--dangerously-bypass-hook-trust',
-                    '--skip-git-repo-check', '-s', 'read-only', '-C', str(work), '-o', str(final),
+                    '--skip-git-repo-check', '--json', *perms, '-C', str(work), '-o', str(final),
                     'Return the local synthetic image.', cwd=work, env=env,
                     stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
                 try:
-                    _, err = await asyncio.wait_for(p.communicate(), 60)
+                    stdout, err = await asyncio.wait_for(p.communicate(), 60)
                 finally:
                     if p.returncode is None:
                         p.kill(); await p.wait()
@@ -94,7 +135,16 @@ async def run():
                 local = Path(unquote(link.split('](',1)[1][:-1]))
                 assert local.is_relative_to(home/'visualizations') and local.read_bytes() == base64.b64decode(PNG)
                 assert not (local.stat().st_mode & 0o077)
-                print('PASS: 1 mock image + 1 text continuation; final Markdown points to the exact private PNG on the Codex host.')
+                if quiet:
+                    events = [json.loads(line) for line in stdout.splitlines()]
+                    thread, = [e['thread_id'] for e in events if e['type']=='thread.started']
+                    items = await read_items(codex, env, work, thread)
+                    kinds = [i['type'] for i in items]
+                    assert kinds.count('userMessage') == 1 and kinds.count('agentMessage') == 1, kinds
+                    assert not any('hook' in k.lower() for k in kinds), kinds
+                    assert [i['text'] for i in items if i['type']=='agentMessage'] == [link]
+                    print('Desktop thread/read:', kinds)
+                print('PASS: one mock image; final Markdown points to the exact private PNG on the Codex host.')
             finally:
                 server.should_exit = True; await task; sock.close()
     finally:
@@ -102,4 +152,4 @@ async def run():
 
 
 if __name__ == '__main__':
-    asyncio.run(run())
+    asyncio.run(run('--quiet' in sys.argv))

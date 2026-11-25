@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone Codex execution-host Stop hook. No network, credentials or rollout writes."""
+"""Execution-host image delivery. No network, credentials or rollout writes."""
 import argparse
 import base64
 import hashlib
@@ -11,6 +11,7 @@ import shlex
 import struct
 import sys
 import tempfile
+import time
 from urllib.parse import quote
 import uuid
 import zlib
@@ -158,8 +159,10 @@ def save_image(home, date, session, encoded):
     return path
 
 
-def stop(home, event, provider):
-    if event.get('hook_event_name') != 'Stop' or event.get('stop_hook_active') is not False:
+def handle(home, event, provider):
+    kind = event.get('hook_event_name')
+    if kind not in ('UserPromptSubmit', 'Export', 'Stop') or (
+            kind == 'Stop' and event.get('stop_hook_active') is not False):
         return {}
     session, turn = event.get('session_id'), event.get('turn_id')
     if not valid_id(session) or not valid_id(turn) or not event.get('transcript_path'):
@@ -178,7 +181,24 @@ def stop(home, event, provider):
         if (meta.get('type') != 'session_meta' or meta['payload'].get('id') != session
                 or meta['payload'].get('model_provider') != provider):
             return {}
+        if kind == 'UserPromptSubmit':
+            # Extra developer context, not a Stop decision or a user-visible continuation.
+            cmd = shlex.join([sys.executable, str(Path(__file__).resolve()), '--provider', provider,
+                              '--export-turn', turn, str(path)])
+            return {'hookSpecificOutput': {'hookEventName': kind, 'additionalContext':
+                    '仅当本回合生成或编辑图片，并且没有可用的原生图片卡片或已交付文件时（只收到“生成成功”不算交付）：'
+                    '生图一次后、首次最终回复前，用终端执行下面这条命令。'
+                    '将成功输出的 Markdown 图片各放进正文一次。不输出命令、路径说明或额外下载链接。'
+                    '若导出失败，如实说明，不再次生图。无关任务忽略此说明。\n' + cmd}}
         images = turn_images(f, turn)
+        # A terminal-only image may reach the rollout just after Codex dispatches the shell
+        # call. Retry only this read, never a model or generation call.
+        if kind == 'Export':
+            for delay in (.1, .25, .5):
+                if images:
+                    break
+                time.sleep(delay)
+                images = turn_images(f, turn)
     links = []
     message = event.get('last_assistant_message') or ''
     invalid = False
@@ -193,27 +213,30 @@ def stop(home, event, provider):
         if link not in links and not any(re.search(r'!\[[^\]]*\]\(<?' + re.escape(p) + r'>?\)', message)
                                          for p in (target, str(path))):
             links.append(link)
+    if kind == 'Export':
+        return {'links': links, 'native': any(i is None for i in images)}
     if links:
         return {'decision': 'block', 'reason': '本回合原图已在当前执行主机保存。请将以下 Markdown 图片原样放进最终回复正文。不要调用任何工具、不要再次生图，也不要只返回下载链接。\n\n' + '\n\n'.join(links)}
     return {'systemMessage': 'AutoLLM 无法交付不完整或不支持的图片；未再次请求生图。'} if invalid else {}
 
 
-def install(home, provider):
+def install(home, provider, *, quiet=False):
     """Merge a single hook, retaining all unrelated definitions. Trust is left to Codex."""
+    home.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = home / 'hooks.json'
     if path.is_symlink():
         raise ValueError('refusing a symlinked hooks.json')
     original = path.read_bytes() if path.exists() else None
     config = json.loads(original) if original is not None else {}
-    groups = config.setdefault('hooks', {}).setdefault('Stop', [])
-    if not isinstance(groups, list):
-        raise ValueError('unexpected Stop hook configuration')
+    events = config.setdefault('hooks', {})
+    statuses = {'Stop': '检查本回合的 AutoLLM 图片', 'UserPromptSubmit': '准备 AutoLLM 正文图片'}
+    kind = 'UserPromptSubmit' if quiet else 'Stop'
     source = Path(__file__).read_bytes()
     directory = safe_dir(home, ('autollm-image-delivery',))
     # A changed executable gets a changed command, so the client can review/trust it anew.
     dest = directory / ('delivery-' + hashlib.sha256(source).hexdigest()[:24] + '.py')
     cmd = shlex.join([sys.executable, str(dest), '--provider', provider])
-    group = {'hooks': [{'type': 'command', 'command': cmd, 'timeout': 15, 'statusMessage': '检查本回合的 AutoLLM 图片'}]}
+    group = {'hooks': [{'type': 'command', 'command': cmd, 'timeout': 15, 'statusMessage': statuses[kind]}]}
     def atomic_write(target, content):
         with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as f:
             tmp = Path(f.name)
@@ -227,14 +250,20 @@ def install(home, provider):
         raise ValueError('existing hook script does not match its digest')
     if not dest.exists():
         atomic_write(dest, source)
-    if group not in groups:
+    before = json.dumps(events)
+    for event_name, status in statuses.items():
+        if event_name not in events and event_name != kind:
+            continue
+        groups = events.setdefault(event_name, [])
+        if not isinstance(groups, list):
+            raise ValueError('unexpected hook configuration')
         def previous(g):
             hooks = g.get('hooks') if isinstance(g, dict) else None
             if not isinstance(hooks, list) or len(hooks) != 1 or not isinstance(hooks[0], dict):
                 return False
             h = hooks[0]
             if (set(g) != {'hooks'} or {k:v for k,v in h.items() if k != 'command'}
-                    != {k:v for k,v in group['hooks'][0].items() if k != 'command'}):
+                    != {'type':'command', 'timeout':15, 'statusMessage':status}):
                 return False
             try:
                 args = shlex.split(h.get('command', ''))
@@ -243,27 +272,46 @@ def install(home, provider):
             return (len(args) == 4 and args[2:] == ['--provider', provider]
                     and Path(args[1]).parent == directory
                     and re.fullmatch(r'delivery-[0-9a-f]{24}\.py', Path(args[1]).name))
+        owned = [g for g in groups if previous(g)]
+        if event_name == kind and owned == [group]:
+            continue  # Leave an existing installation's position in the hook sequence alone.
         groups[:] = [g for g in groups if not previous(g)]
-        groups.append(group)
+        if event_name == kind:
+            groups.append(group)
+    if json.dumps(events) != before:
         if (path.read_bytes() if path.exists() else None) != original:
             raise ValueError('hooks.json changed; retry installation')
         atomic_write(path, (json.dumps(config, ensure_ascii=False, indent=2) + '\n').encode())
-    print('已安装当前用户的 Stop hook；在 Codex /hooks 中核对并信任后生效。')
+    print(f'已安装当前用户的 {kind} hook；在 Codex /hooks 中核对并信任「{statuses[kind]}」后生效。')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--install', action='store_true')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--install', action='store_true')
+    modes.add_argument('--install-quiet', action='store_true', help='实验：在首次最终回复前交付，不发 Stop 反馈')
+    modes.add_argument('--export-turn', nargs=2, metavar=('TURN_ID', 'TRANSCRIPT'))
     parser.add_argument('--provider', default='auto_llm')
     args = parser.parse_args()
     home = Path(os.getenv('CODEX_HOME') or Path.home() / '.codex').resolve()
-    if args.install:
-        install(home, args.provider)
+    if args.install or args.install_quiet:
+        install(home, args.provider, quiet=args.install_quiet)
     else:
         try:
-            result = stop(home, json.load(sys.stdin), args.provider)
+            event = ({'hook_event_name':'Export', 'session_id':os.getenv('CODEX_THREAD_ID'),
+                      'turn_id':args.export_turn[0], 'transcript_path':args.export_turn[1]}
+                     if args.export_turn else json.load(sys.stdin))
+            result = handle(home, event, args.provider)
         except (KeyError, ValueError, OSError, TypeError, AttributeError):
             result = {}  # Unknown transcript formats never block unrelated chats.
+        if args.export_turn:
+            if not result.get('links'):
+                if result.get('native'):
+                    print('本回合已有原生图片卡片，无需嵌图，不要再次生图。')
+                    return
+                sys.exit('本回合没有可导出的已完成图片，或目录不可读写；未再次生图。')
+            print('\n\n'.join(result['links']))
+            return
         print(json.dumps(result, ensure_ascii=False))
 
 

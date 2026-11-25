@@ -66,7 +66,7 @@ class Delivery(unittest.TestCase):
         self.row('event_msg', {'type':'task_started','turn_id':turn})
 
     def stop(self, **options):
-        return d.stop(self.home, {**self.event, **options}, 'auto_llm')
+        return d.handle(self.home, {**self.event, **options}, 'auto_llm')
 
     def test_only_complete_item_not_user_messages_and_reuse_bytes(self):
         self.row('response_item', {'type':'message','content':[IMAGE]})
@@ -85,7 +85,7 @@ class Delivery(unittest.TestCase):
     def test_reject_other_turn_provider_thread_and_external_path(self):
         self.row('response_item', IMAGE)
         self.assertEqual(self.stop(session_id=str(uuid.uuid4())), {})
-        self.assertEqual(d.stop(self.home,self.event,'other'), {})
+        self.assertEqual(d.handle(self.home,self.event,'other'), {})
         self.assertEqual(self.stop(transcript_path='/tmp/other'), {})
         self.started(str(uuid.uuid4()))
         self.assertEqual(self.stop(), {})
@@ -130,3 +130,36 @@ class Delivery(unittest.TestCase):
         self.assertEqual(result['hooks']['SessionStart'],[old]); self.assertEqual(result['unrelated'],123)
         file = next(self.home.glob('autollm-image-delivery/*.py'))
         self.assertIn(hashlib.sha256(file.read_bytes()).hexdigest()[:24],file.name)
+
+    def test_quiet_context_has_no_feedback_and_export_is_turn_bound(self):
+        e = {**self.event, 'hook_event_name':'UserPromptSubmit'}
+        context = d.handle(self.home, e, 'auto_llm')
+        self.assertEqual(set(context), {'hookSpecificOutput'})
+        self.assertIn('--export-turn', context['hookSpecificOutput']['additionalContext'])
+        self.assertEqual(d.handle(self.home, e, 'other'), {})
+        self.assertFalse((self.home/'visualizations').exists())
+        self.row('response_item', IMAGE)
+        self.assertEqual(len(self.stop(hook_event_name='Export')['links']), 1)
+        self.row('event_msg', {'type':'image_generation_end','call_id':IMAGE['id'],'status':'completed'})
+        self.assertEqual(self.stop(hook_event_name='Export'), {'links':[], 'native':True})
+        self.started(str(uuid.uuid4()))
+        self.assertEqual(self.stop(hook_event_name='Export')['links'], [])
+
+    def test_switch_delivery_mode_only_for_selected_provider(self):
+        d.install(self.home,'other')
+        d.install(self.home,'auto_llm')
+        p = self.home/'hooks.json'
+        keep = json.loads(p.read_bytes())['hooks']['Stop'][0]
+        d.install(self.home,'auto_llm',quiet=True)
+        after = p.read_bytes()
+        self.assertEqual(json.loads(after)['hooks']['Stop'], [keep])
+        self.assertEqual(len(json.loads(after)['hooks']['UserPromptSubmit']), 1)
+        d.install(self.home,'auto_llm',quiet=True)
+        self.assertEqual(p.read_bytes(),after)
+        d.install(self.home,'auto_llm')
+        self.assertEqual(json.loads(p.read_bytes())['hooks']['UserPromptSubmit'], [])
+
+    def test_quiet_first_install_creates_missing_home_without_stop(self):
+        home = self.home/'new-codex-home'
+        d.install(home,'auto_llm',quiet=True)
+        self.assertEqual(set(json.loads((home/'hooks.json').read_bytes())['hooks']), {'UserPromptSubmit'})
