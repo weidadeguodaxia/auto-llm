@@ -1,7 +1,10 @@
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 import uuid
@@ -125,8 +128,8 @@ class Delivery(unittest.TestCase):
         d.install(self.home,'auto_llm'); saved = p.read_bytes(); d.install(self.home,'auto_llm')
         self.assertEqual(p.read_bytes(), saved)
         result = json.loads(saved)
-        self.assertEqual(result['hooks']['Stop'][0],old)
-        self.assertEqual(len(result['hooks']['Stop']),2)
+        self.assertEqual(result['hooks']['Stop'],[old])
+        self.assertEqual(len(result['hooks']['UserPromptSubmit']),1)
         self.assertEqual(result['hooks']['SessionStart'],[old]); self.assertEqual(result['unrelated'],123)
         file = next(self.home.glob('autollm-image-delivery/*.py'))
         self.assertIn(hashlib.sha256(file.read_bytes()).hexdigest()[:24],file.name)
@@ -146,20 +149,23 @@ class Delivery(unittest.TestCase):
         self.assertEqual(self.stop(hook_event_name='Export')['links'], [])
 
     def test_switch_delivery_mode_only_for_selected_provider(self):
-        d.install(self.home,'other')
-        d.install(self.home,'auto_llm')
+        d.install(self.home,'other',quiet=False)
+        def cli(flag):
+            subprocess.run([sys.executable, d.__file__, flag], check=True, stdout=subprocess.DEVNULL,
+                           env={**os.environ, 'CODEX_HOME':str(self.home)})
+        cli('--install-stop')
         p = self.home/'hooks.json'
         keep = json.loads(p.read_bytes())['hooks']['Stop'][0]
-        d.install(self.home,'auto_llm',quiet=True)
+        cli('--install')
         after = p.read_bytes()
         self.assertEqual(json.loads(after)['hooks']['Stop'], [keep])
         self.assertEqual(len(json.loads(after)['hooks']['UserPromptSubmit']), 1)
-        d.install(self.home,'auto_llm',quiet=True)
+        cli('--install-quiet')
         self.assertEqual(p.read_bytes(),after)
-        d.install(self.home,'auto_llm')
+        cli('--install-stop')
         self.assertEqual(json.loads(p.read_bytes())['hooks']['UserPromptSubmit'], [])
 
     def test_quiet_first_install_creates_missing_home_without_stop(self):
         home = self.home/'new-codex-home'
-        d.install(home,'auto_llm',quiet=True)
+        d.install(home,'auto_llm')
         self.assertEqual(set(json.loads((home/'hooks.json').read_bytes())['hooks']), {'UserPromptSubmit'})

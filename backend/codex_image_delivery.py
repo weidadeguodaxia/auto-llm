@@ -220,7 +220,7 @@ def handle(home, event, provider):
     return {'systemMessage': 'AutoLLM 无法交付不完整或不支持的图片；未再次请求生图。'} if invalid else {}
 
 
-def install(home, provider, *, quiet=False):
+def install(home, provider, *, quiet=True):
     """Merge a single hook, retaining all unrelated definitions. Trust is left to Codex."""
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = home / 'hooks.json'
@@ -288,14 +288,16 @@ def install(home, provider, *, quiet=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument('--install', action='store_true')
-    modes.add_argument('--install-quiet', action='store_true', help='实验：在首次最终回复前交付，不发 Stop 反馈')
+    modes.add_argument('--install', '--install-quiet', dest='install_mode', action='store_const', const='quiet',
+                       help='安装默认静默模式：在首次最终回复前交付，不发 Stop 反馈')
+    modes.add_argument('--install-stop', dest='install_mode', action='store_const', const='stop',
+                       help='安装兼容模式：必要时用 Stop 反馈补发图片')
     modes.add_argument('--export-turn', nargs=2, metavar=('TURN_ID', 'TRANSCRIPT'))
     parser.add_argument('--provider', default='auto_llm')
     args = parser.parse_args()
     home = Path(os.getenv('CODEX_HOME') or Path.home() / '.codex').resolve()
-    if args.install or args.install_quiet:
-        install(home, args.provider, quiet=args.install_quiet)
+    if args.install_mode is not None:
+        install(home, args.provider, quiet=args.install_mode == 'quiet')
     else:
         try:
             event = ({'hook_event_name':'Export', 'session_id':os.getenv('CODEX_THREAD_ID'),

@@ -46,7 +46,7 @@ async def read_items(codex, env, work, thread):
         p.terminate(); await p.wait()
 
 
-async def run(quiet=False):
+async def run(quiet=True):
     path = os.environ['PATH']
     codex = shutil.which('codex')
     if not codex:
@@ -152,4 +152,4 @@ async def run(quiet=False):
 
 
 if __name__ == '__main__':
-    asyncio.run(run('--quiet' in sys.argv))
+    asyncio.run(run('--stop' not in sys.argv))
