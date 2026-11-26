@@ -220,7 +220,7 @@ def handle(home, event, provider):
     return {'systemMessage': 'AutoLLM 无法交付不完整或不支持的图片；未再次请求生图。'} if invalid else {}
 
 
-def install(home, provider, *, quiet=True):
+def install(home, provider, *, quiet=False):
     """Merge a single hook, retaining all unrelated definitions. Trust is left to Codex."""
     home.mkdir(mode=0o700, parents=True, exist_ok=True)
     path = home / 'hooks.json'
@@ -288,10 +288,10 @@ def install(home, provider, *, quiet=True):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument('--install', '--install-quiet', dest='install_mode', action='store_const', const='quiet',
-                       help='安装默认静默模式：在首次最终回复前交付，不发 Stop 反馈')
-    modes.add_argument('--install-stop', dest='install_mode', action='store_const', const='stop',
-                       help='安装兼容模式：必要时用 Stop 反馈补发图片')
+    modes.add_argument('--install', '--install-stop', dest='install_mode', action='store_const', const='stop',
+                       help='安装默认 Stop 模式：回合结束时检查，必要时补发图片')
+    modes.add_argument('--install-quiet', dest='install_mode', action='store_const', const='quiet',
+                       help='安装可选静默模式：提示助手在首次最终回复前交付，不发 Stop 反馈')
     modes.add_argument('--export-turn', nargs=2, metavar=('TURN_ID', 'TRANSCRIPT'))
     parser.add_argument('--provider', default='auto_llm')
     args = parser.parse_args()

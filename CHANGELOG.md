@@ -1,5 +1,9 @@
 # 更新记录
 
+## 0.25.2 — 2026-11-26
+
+- Codex 图片交付恢复默认 `Stop` hook：回合结束时发现已生图但正文缺图，才请求补发。`--install` 与 `--install-stop` 等效；已装静默版的执行主机运行最新版 `--install` 即可原地切换。`--install-quiet` 仍可显式选用。
+
 ## 0.25.1 — 2026-11-25
 
 - Codex 图片 hook 默认静默安装。旧 Stop 用户用最新版脚本执行一次 `--install` 即可原地切换；已安装静默 hook 的用户无需操作。`--install-quiet` 保持兼容，旧反馈模式改为显式 `--install-stop`。

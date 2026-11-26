@@ -46,7 +46,7 @@ async def read_items(codex, env, work, thread):
         p.terminate(); await p.wait()
 
 
-async def run(quiet=True):
+async def run(quiet=False):
     path = os.environ['PATH']
     codex = shutil.which('codex')
     if not codex:
@@ -152,4 +152,9 @@ async def run(quiet=True):
 
 
 if __name__ == '__main__':
-    asyncio.run(run('--stop' not in sys.argv))
+    import argparse
+    options = argparse.ArgumentParser(description=__doc__)
+    modes = options.add_mutually_exclusive_group()
+    modes.add_argument('--quiet', action='store_true', help='check opt-in quiet mode')
+    modes.add_argument('--stop', action='store_true', help='check the default Stop mode')
+    asyncio.run(run(quiet=options.parse_args().quiet))
