@@ -41,7 +41,9 @@ class Rubric(BaseModel):
 
 class ClassificationInput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    task: str = Field(min_length=1, max_length=20000, repr=False)
+    # Managed inputs have already passed the token budget; preview/evaluation
+    # keep their own public character limits.
+    task: str = Field(min_length=1, repr=False)
     rubric: Rubric = Field(default_factory=Rubric)
 
     @field_validator("task")

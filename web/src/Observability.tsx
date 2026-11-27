@@ -4,6 +4,7 @@ import { api, type AttemptStats, type ClassifierTestResult, type EvaluationSuite
 
 const sourceNames: Record<string, string> = {
   continuation: "工具续轮", direct: "直接指定", jev: "Jev", fallback: "Luna 备用", final_default: "最终默认", unknown: "未选路",
+  long_context: "长上下文兜底",
 };
 const kindNames = { preview: "路由预览", business: "业务请求", connection_test: "连接检查" };
 const outcomeNames = { completed: "完成", failed: "失败", cancelled: "已取消", incomplete: "未完成" };

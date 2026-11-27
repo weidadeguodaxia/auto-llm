@@ -26,6 +26,7 @@
 | `AUTO_LLM_JEV_CONCURRENCY` | 32 | Jev 异步调用上限 |
 | `AUTO_LLM_LUNA_CONCURRENCY` | 16 | 备用分类器异步调用上限 |
 | `AUTO_LLM_CLASSIFIER_QUEUE_SIZE` | 128 | 每个分类器的等待队列上限 |
+| `AUTO_LLM_CLASSIFIER_CONTEXT_TOKENS` | 16384 | 受保护模式自动优选的分类输入软预算（1–32000，含指令与封装余量）；不是业务模型窗口。更改后需重启。 |
 | `AUTO_LLM_CLASSIFIER_QUEUE_TIMEOUT_SECONDS` | 2 | 分类器等待时限，仍受总分类预算约束 |
 | `AUTO_LLM_HTTP_MAX_KEEPALIVE_CONNECTIONS` | 64 | 每个出站池的空闲连接上限，实际不超过该池并发容量；0 不保留空闲连接 |
 | `AUTO_LLM_HTTP_KEEPALIVE_EXPIRY_SECONDS` | 30 | 出站连接空闲有效秒数，非负有限数；0 不复用空闲连接，不是流式请求时长上限 |

@@ -13,7 +13,7 @@ import httpx
 from dotenv import dotenv_values
 from pydantic import ValidationError
 
-from backend.classification import ClassificationError, ClassificationInput, ClassificationResult
+from backend.classification import ClassificationError, ClassificationInput, ClassificationResult, Rubric
 from backend.tls import TLSConfigurationError, is_certificate_error, system_ssl_context
 from backend.outbound import Admission, AdmissionBusy, TransportPool, integer_setting, seconds_setting
 
@@ -110,10 +110,13 @@ async def close_transport():
 
 
 
+def route_question(rubric: Rubric) -> dict:
+    return {"type": "choice", "instructions": INSTRUCTIONS, "criteria": rubric.tiers}
+
+
 def _payload(settings: JevSettings, classification: ClassificationInput) -> dict:
     return {"model": settings.model, "state": {"current_task": classification.task},
-            "questions": {"route": {"type": "choice", "instructions": INSTRUCTIONS,
-                                     "criteria": classification.rubric.tiers}}}
+            "questions": {"route": route_question(classification.rubric)}}
 
 
 def _parse_response(response: httpx.Response, classification: ClassificationInput) -> ClassificationResult:

@@ -21,7 +21,7 @@ import uuid
 
 KINDS = ("preview", "business", "connection_test")
 OUTCOMES = ("completed", "failed", "cancelled", "incomplete")
-SOURCES = ("continuation", "direct", "jev", "fallback", "final_default")
+SOURCES = ("continuation", "direct", "jev", "fallback", "final_default", "long_context")
 TIERS = ("SIMPLE", "MEDIUM", "COMPLEX", "REASONING")
 ERROR_CODES = frozenset({
     "not_configured", "invalid_configuration", "timeout", "network", "tls_certificate",

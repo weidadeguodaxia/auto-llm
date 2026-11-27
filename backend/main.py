@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from backend.classification import ClassificationError, ClassificationInput, ClassificationResult, Rubric, TIERS
+from backend.classifier_context import context_budget, fit_context
 from backend.jev import async_classify as classify, load_settings, close_transport as close_jev_transport
 from backend import jev as jev_adapter
 from backend.outbound import integer_setting, seconds_setting
@@ -48,6 +49,7 @@ from backend.route_continuations import PersistentContinuationRoutes, Continuati
 
 JEV_SETTINGS = load_settings()
 LUNA_CLASSIFIER = LunaClassifier(load_luna_settings())
+CLASSIFIER_CONTEXT_TOKENS = context_budget()
 try:
     CLASSIFICATION_TIMEOUT_SECONDS = float(os.environ.get("AUTO_LLM_CLASSIFICATION_TIMEOUT_SECONDS", "26"))
     if not math.isfinite(CLASSIFICATION_TIMEOUT_SECONDS) or not 0 < CLASSIFICATION_TIMEOUT_SECONDS <= 120:
@@ -211,8 +213,8 @@ CONFIG = DemoConfig.model_validate({
 _rubric_versions = {CONFIG.rubric.version: dict(CONFIG.rubric.tiers)}
 
 
-class PreviewRequest(BaseModel):
-    input: str = Field(min_length=1, max_length=20000)
+class _RouteRequest(BaseModel):
+    input: str = Field(min_length=1)
     previous_task: str = Field(default="", max_length=20000)
     model: str = "auto"
     policy: str | None = None
@@ -230,10 +232,14 @@ class PreviewRequest(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def simulation_flags_require_simulation(self) -> PreviewRequest:
+    def simulation_flags_require_simulation(self) -> _RouteRequest:
         if self.decision_mode != "simulation" and (self.jev_failed or self.fallback_failed or self.fallback_invalid):
             raise ValueError("故障模拟仅能在仅模拟分类模式使用")
         return self
+
+
+class PreviewRequest(_RouteRequest):
+    input: str = Field(min_length=1, max_length=20000)
 
 
 class ResponsesRequest(BaseModel):
@@ -593,7 +599,7 @@ def resolve_policy(config: DemoConfig, policy_id: str | None) -> Policy:
     return policy
 
 
-async def choose_route(payload: PreviewRequest, request_origin: str | None = None,
+async def choose_route(payload: _RouteRequest, request_origin: str | None = None,
                        config_snapshot: DemoConfig | None = None, *, config_revision: int | None = None,
                        observation: RouteObservation | None = None, classifier_snapshot=None) -> dict[str, Any]:
     started = time.perf_counter()
@@ -1297,7 +1303,7 @@ def _virtual_context(request: Request) -> tuple:
         return config, revision, snapshot, key
 
 
-def _managed_task(payload: ResponsesRequest) -> str:
+def _managed_task(payload: ResponsesRequest, rubric: Rubric) -> str | None:
     """Build bounded, text-only classifier context without changing the business input."""
     if isinstance(payload.input, str):
         text = payload.input
@@ -1319,16 +1325,17 @@ def _managed_task(payload: ResponsesRequest) -> str:
             if isinstance(content, str):
                 prior_text = content
             elif isinstance(content, list):
+                text_types = ("input_text", "text", "output_text") if role == "assistant" else ("input_text", "text")
                 prior_text = " ".join(
                     part["text"] for part in content
-                    if isinstance(part, dict) and part.get("type") in ("input_text", "text")
+                    if isinstance(part, dict) and part.get("type") in text_types
                     and isinstance(part.get("text"), str))
             else:
                 continue
             if prior_text.strip():
                 history.append({"role": role, "content": prior_text})
-    if not text.strip() or len(text) > 20000:
-        raise HTTPException(422, "自动路由需要 1 到 20000 字符的用户任务文本")
+    if not text.strip():
+        raise HTTPException(422, "自动路由需要非空的用户任务文本")
     if not history and text.strip().rstrip("。！! ").casefold() in {
         "继续", "继续吧", "按方案实施", "执行吧", "continue",
     }:
@@ -1337,26 +1344,33 @@ def _managed_task(payload: ResponsesRequest) -> str:
             "message": "这条续聊指令缺少此前的任务上下文；请让客户端发送相关对话历史，或补充完整任务。",
         })
 
-    # Keep the latest complete user/assistant messages; never truncate the current request.
-    # The marker makes omitted older context explicit to the decision model.
-    context = []
-    omitted = False
-    for message in reversed(history):
-        candidate = [message, *context]
-        encoded = json.dumps({"history": candidate, "current_user_message": text},
-                             ensure_ascii=False, separators=(",", ":"))
-        if len(encoded) > 20000:
-            omitted = True
-            break
-        context = candidate
-    result = json.dumps({
-        "history": context,
-        "older_history_omitted": omitted,
-        "current_user_message": text,
-    }, ensure_ascii=False, separators=(",", ":"))
-    if len(result) > 20000:
-        raise HTTPException(422, "当前任务文本过长，无法在分类上下文限制内安全处理")
-    return result
+    return fit_context(text, history, jev_adapter.route_question(rubric), CLASSIFIER_CONTEXT_TOKENS)
+
+
+async def _new_automatic_route(payload, request, config, revision, policy, allowed, observation):
+    task = await anyio.to_thread.run_sync(_managed_task, payload, config.rubric)
+    if task is None:
+        # Only configured mappings are eligible; never submit "sol" as a raw upstream name.
+        candidates = allowed.intersection(policy.allowed_models)
+        target = next((m for m in config.models if m.id in candidates and public_model_id(m).casefold() == "sol"), None)
+        if target is None:
+            target = next((m for m in config.models if m.id in candidates and m.id == policy.final_default), None)
+        if target is None:
+            raise HTTPException(403, "长上下文的 Sol 和策略默认模型均不在本次允许范围内")
+        route = {"selected_model": target.id, "upstream_model": target.upstream, "source": "long_context",
+                 "external_classifier_called": False, "classification_simulated": False}
+        if observation is not None:
+            observation.route(route)
+        return route
+
+    routing_config = config
+    if not any(model.id == "auto" and model.enabled for model in config.models):
+        routing_config = config.model_copy(deep=True)
+        routing_config.models = [model for model in routing_config.models if model.id != "auto"]
+        routing_config.models.insert(0, DemoModel(id="auto", description="自动优选"))
+    return await choose_route(_RouteRequest(input=task, model="auto", policy=policy.id, allowed_models=sorted(allowed)),
+                              _request_origin(request), config_snapshot=routing_config, config_revision=revision,
+                              observation=observation, classifier_snapshot=_classifier_snapshot())
 
 
 def _requested_effort(extra):
@@ -1516,15 +1530,7 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
         else:
             _model_catalog().validate_effort(extra, [mapping_upstream(target.model, level) for target in targets.values()
                                                     for level in target.model.upstream_efforts or (None,)])
-            routing_config = config
-            if not any(model.id == "auto" and model.enabled for model in config.models):
-                routing_config = config.model_copy(deep=True)
-                routing_config.models = [model for model in routing_config.models if model.id != "auto"]
-                routing_config.models.insert(0, DemoModel(id="auto", description="自动优选"))
-            route = await choose_route(PreviewRequest(input=_managed_task(payload), model="auto", policy=policy.id,
-                                                      allowed_models=sorted(allowed)),
-                                       _request_origin(request), config_snapshot=routing_config, config_revision=revision,
-                                       observation=observation, classifier_snapshot=_classifier_snapshot())
+            route = await _new_automatic_route(payload, request, config, revision, policy, allowed, observation)
             resolved = next(target for target in targets.values() if target.model.id == route["selected_model"])
             if resolved.model.upstream_efforts:
                 name = public_model_id(resolved.model)

@@ -172,6 +172,95 @@ class AutomaticContinuationTests(AccessApiFixture):
         self.classify.assert_not_awaited()
         self.assertEqual(self.calls, [])
 
+    async def test_old_20k_boundaries_can_still_be_classified(self):
+        await self.setup_auto()
+        for inputs in ("x" * 19931, "task " * 5000,
+                       [{"role": "assistant", "content": "x" * 19900}, {"role": "user", "content": "继续"}]):
+            with self.subTest(size=len(inputs)):
+                result = await self.send_auto(inputs)
+                self.assertEqual(result.status_code, 200, result.text)
+                context = json.loads(self.classify.await_args.args[1].task)
+                self.assertEqual(context["current_user_message"], inputs if isinstance(inputs, str) else "继续")
+                if isinstance(inputs, list):
+                    self.assertEqual(context["history"], inputs[:1])
+                self.assertEqual(json.loads(self.calls[-1].content)["input"], inputs)
+        self.assertEqual(self.classify.await_count, 3)
+
+    async def test_omit_only_old_history_and_classify_codex_output_text(self):
+        await self.setup_auto()
+        plan = {"role": "assistant", "content": [{"type": "output_text", "text": "新方案：分两步实施"}]}
+        inputs = [{"role": "user", "content": "旧记录" * 10000}, plan,
+                  {"role": "user", "content": "按刚才的方案实施"}]
+        result = await self.send_auto(inputs)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.classify.assert_awaited_once()
+        self.assertEqual(json.loads(self.classify.await_args.args[1].task), {
+            "history": [{"role": "assistant", "content": "新方案：分两步实施"}],
+            "older_history_omitted": True, "current_user_message": "按刚才的方案实施",
+        })
+        self.assertEqual(json.loads(self.calls[-1].content)["input"], inputs)
+
+    async def test_oversize_uses_authorized_sol_preserves_body_and_tool_affinity(self):
+        self.config.models[1].name = "sol"  # public name, not internal ID or upstream name
+        self.config.policies[0].final_default = "luna-a"
+        await self.setup_auto()
+        inputs = [{"role": "user", "content": [{"type": "input_text", "text": "任务内容" * 6000},
+                                               {"type": "input_image", "image_url": "https://example.test/demo.png"}]}]
+        store = main.ObservationStore()
+        with (patch.object(main, "OBSERVATIONS", store),
+              patch.object(main, "_classifier_snapshot", side_effect=AssertionError("must not load classifiers")),
+              patch.object(self.proxy, "transport", httpx.MockTransport(self.tool_upstream))):
+            first = await self.send_auto(inputs, stream=True, reasoning={"effort": "high"}, tools=[])
+            self.assertEqual(first.status_code, 200, first.text)
+            self.assertIn("response.completed", first.text)
+            record = store.snapshot()["records"][0]
+            self.assertEqual((record["source"], record["selected_model"]), ("long_context", "sol-a"))
+            self.assertFalse(record["external_classifier_called"])
+            self.assertEqual(record["classification_attempts"], [])
+            self.assertNotIn("任务内容", repr(record))
+            with patch.object(main, "_managed_task", side_effect=AssertionError("must use tool binding")):
+                resumed = await self.send_auto(inputs + [self.responses[0]] + self.output)
+                self.assertEqual(resumed.status_code, 200, resumed.text)
+            self.assertEqual(store.snapshot()["records"][0]["source"], "continuation")
+        sent = [json.loads(r.content) for r in self.calls]
+        self.assertEqual([r["model"] for r in sent], ["up-a-sol"] * 2)
+        self.assertTrue(all(r.url.host == "alpha.example.test" for r in self.calls))
+        self.assertEqual((sent[0]["input"], sent[0]["reasoning"], sent[0]["tools"]), (inputs, {"effort": "high"}, []))
+        self.classify.assert_not_awaited()
+
+    async def test_oversize_history_cannot_erase_plan_or_bypass_narrowed_permissions(self):
+        self.config.models[1].name = "sol"
+        self.config.policies[0].final_default = "luna-a"
+        await self.setup_auto()
+        inputs = [{"role": "assistant", "content": [{"type": "output_text", "text": "原方案" * 10000}]},
+                  {"role": "user", "content": "继续"}]
+        result = await self.send_auto(inputs, allowed_models=["alpha--luna-a"])
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(json.loads(self.calls[-1].content)["model"], "up-a-luna")
+        self.assertEqual(json.loads(self.calls[-1].content)["input"], inputs)
+        self.config.policies[0].final_default = "sol-a"  # neither target is now permitted
+        denied = await self.send_auto(inputs, allowed_models=["luna-a"])
+        self.assertEqual(denied.status_code, 403, denied.text)
+        self.assertEqual(len(self.calls), 1)
+        self.classify.assert_not_awaited()
+
+    async def test_big_tool_result_keeps_non_sol_and_next_user_turn_can_reclassify(self):
+        await self.setup_auto()
+        self.classify.return_value = main.ClassificationResult(tier="SIMPLE", source="jev", rubric_version="v1")
+        with patch.object(self.proxy, "transport", httpx.MockTransport(self.tool_upstream)):
+            first = await self.send_auto(self.first)
+            self.assertEqual(first.status_code, 200, first.text)
+            tool_turn = self.first + [self.responses[0], {**self.output[0], "output": "长输出" * 20000}]
+            with patch.object(main, "_managed_task", side_effect=AssertionError("must use original route")):
+                result = await self.send_auto(tool_turn)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.classify.return_value = main.ClassificationResult(tier="COMPLEX", source="jev", rubric_version="v1")
+            result = await self.send_auto(tool_turn + [{"role": "user", "content": "新任务"}])
+            self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(self.classify.await_count, 2)
+        self.assertNotIn("长输出", self.classify.await_args.args[1].task)
+        self.assertEqual([json.loads(r.content)["model"] for r in self.calls], ["up-a-luna", "up-a-luna", "up-a-sol"])
+
     async def test_unknown_other_key_changed_task_and_session_are_rejected_before_classification(self):
         await self.setup_auto()
         with patch.object(self.proxy, 'transport', httpx.MockTransport(self.tool_upstream)):
