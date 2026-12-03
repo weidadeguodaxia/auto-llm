@@ -163,3 +163,138 @@ class CodexCatalogProtocolTests(AccessApiFixture):
 
     async def test_local_file_catalog_round_trip(self):
         await self.check_catalog(local_file=True)
+
+    async def test_catalog_enables_async_user_input_prompt(self):
+        executable = shutil.which(os.environ["AUTO_LLM_TEST_CODEX_BIN"])
+        self.assertIsNotNone(executable, "Configured Codex executable was not found")
+        catalog = ModelCatalog(self.directory / "catalog-cache.json")
+        self.stack.enter_context(patch.object(main, "_model_catalog", return_value=catalog))
+        key = await self.make_key(auto=True, policy="policy-alpha")
+        document = (await self.models(key["api_key"])).json()
+        encoded = json.dumps(document).encode()
+        posts = []
+        notifications = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if urlsplit(self.path).path != "/v1/models":
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(encoded)))
+                self.end_headers()
+                self.wfile.write(encoded)
+
+            def do_POST(self):
+                if urlsplit(self.path).path != "/v1/responses":
+                    self.send_error(404)
+                    return
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode("utf-8"))
+                posts.append(body)
+                if len(posts) == 1:
+                    args = json.dumps({"questions": [{"title": "您希望怎样派发？",
+                                                      "options": ["自动派发（推荐）", "仅限新增"]}]}, ensure_ascii=False)
+                    item = {"id": "fc_ask_1", "type": "function_call", "call_id": "call_ask_1",
+                            "name": "request_user_input_async", "arguments": args, "status": "completed"}
+                    events = [
+                        {"type": "response.output_item.done", "sequence_number": 0, "output_index": 0, "item": item},
+                        {"type": "response.completed", "sequence_number": 1, "response": {
+                            "id": "resp_ask_1", "object": "response", "status": "completed",
+                            "model": body["model"], "output": [item]}},
+                    ]
+                else:
+                    msg = {"id": "msg_done", "type": "message", "role": "assistant", "status": "completed",
+                           "content": [{"type": "output_text", "text": "waiting", "annotations": []}]}
+                    events = [{"type": "response.completed", "sequence_number": 0, "response": {
+                        "id": "resp_ask_2", "object": "response", "status": "completed",
+                        "model": body["model"], "output": [msg]}}]
+                sse = "".join(f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+                              for event in events).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(sse)))
+                self.end_headers()
+                self.wfile.write(sse)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            with tempfile.TemporaryDirectory() as home:
+                home = Path(home)
+                base = f"http://127.0.0.1:{server.server_port}/v1"
+                config = [
+                    'model_provider = "auto_llm"', 'model = "自动优选"',
+                    '[model_providers.auto_llm]', 'name = "Auto LLM"',
+                    "base_url = " + json.dumps(base), "model_catalog_url = " + json.dumps(base + "/models"),
+                    'wire_api = "responses"', 'experimental_bearer_token = "synthetic-catalog-token"',
+                ]
+                (home / "config.toml").write_text("\n".join(config), encoding="utf-8")
+                env = {name: os.environ[name] for name in ("PATH", "SYSTEMROOT", "WINDIR") if name in os.environ}
+                env.update(CODEX_HOME=str(home), HOME=str(home), USERPROFILE=str(home))
+                process = await asyncio.create_subprocess_exec(
+                    executable, "app-server", "--stdio", "--strict-config", cwd=home, env=env,
+                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+                async def send(value):
+                    process.stdin.write((json.dumps(value) + "\n").encode())
+                    await process.stdin.drain()
+
+                async def rpc(identity, method, params):
+                    await send({"id": identity, "method": method, "params": params})
+                    async with asyncio.timeout(25):
+                        while True:
+                            line = await process.stdout.readline()
+                            self.assertTrue(line, "Codex exited before replying")
+                            value = json.loads(line)
+                            if value.get("id") == identity and "method" not in value:
+                                self.assertNotIn("error", value, "Codex returned a protocol error")
+                                return value
+                            notifications.append(value)
+
+                try:
+                    await rpc(1, "initialize", {"clientInfo": {"name": "auto_llm_catalog_test", "version": "0.1"},
+                                                "capabilities": {"experimentalApi": True}})
+                    await send({"method": "initialized"})
+                    thread = await rpc(2, "thread/start", {"cwd": str(home), "model": "自动优选"})
+                    await rpc(3, "turn/start", {"threadId": thread["result"]["thread"]["id"],
+                                                "input": [{"type": "text", "text": "hello"}]})
+                    async with asyncio.timeout(15):
+                        while True:
+                            line = await process.stdout.readline()
+                            self.assertTrue(line, "Codex exited before completing turn")
+                            value = json.loads(line)
+                            notifications.append(value)
+                            if value.get("method") == "turn/completed":
+                                break
+                finally:
+                    if process.returncode is None:
+                        process.terminate()
+                        try:
+                            await asyncio.wait_for(process.wait(), 5)
+                        except asyncio.TimeoutError:
+                            process.kill()
+                            await process.wait()
+        finally:
+            await asyncio.to_thread(server.shutdown)
+            server.server_close()
+            worker.join(timeout=2)
+
+        self.assertGreaterEqual(len(posts), 2)
+        tool_names = [tool.get("name") for tool in posts[0].get("tools", []) if tool.get("type") == "function"]
+        self.assertIn("request_user_input_async", tool_names)
+        tool_outputs = [item for item in posts[1]["input"] if item.get("type") == "function_call_output"
+                        and item.get("call_id") == "call_ask_1"]
+        self.assertEqual([item["output"] for item in tool_outputs], ['{"accepted":true}'])
+        async_prompts = [
+            msg["params"]["item"] for msg in notifications
+            if msg.get("method") == "item/completed" and msg.get("params", {}).get("item", {}).get("delivery") == "async"
+        ]
+        self.assertEqual(len(async_prompts), 1)
+        self.assertEqual(async_prompts[0]["questions"], [
+            {"title": "您希望怎样派发？", "options": ["自动派发（推荐）", "仅限新增"]},
+        ])

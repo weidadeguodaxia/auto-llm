@@ -531,5 +531,47 @@ class CatalogApiTests(AccessApiFixture):
         response = await self.models(key["api_key"])
         self.assertEqual(response.json()["models"][0]["supported_reasoning_levels"], [])
         self.assertIsNone(response.json()["models"][0]["default_reasoning_level"])
+        self.assertEqual(response.json()["models"][0]["experimental_supported_tools"], ["request_user_input_async"])
         result = await self.post(key["api_key"], {"model": "unknown-raw-model", "input": "synthetic task", "reasoning": {"effort": "none"}})
         self.assertEqual(result.status_code, 200)
+
+    async def test_catalog_enables_async_user_input_and_preserves_auto_continuation(self):
+        key = await self.make_key(auto=True, policy="policy-alpha", models=["sol-a"])
+        catalog = (await self.models(key["api_key"])).json()
+        slugs = [entry["slug"] for entry in catalog["models"]]
+        self.assertIn("自动优选", slugs)
+        self.assertIn("auto-sol", slugs)
+        for entry in catalog["models"]:
+            self.assertIn("request_user_input_async", entry["experimental_supported_tools"])
+        args = json.dumps({"questions": [{"title": "请选择派发方式", "options": ["自动派发（推荐）", "手动派发"]}]},
+                          ensure_ascii=False)
+        tool_call = {"id": "fc_ask_1", "type": "function_call", "call_id": "call_ask_1",
+                     "name": "request_user_input_async", "arguments": args, "status": "completed"}
+
+        async def upstream(request):
+            self.calls.append(request)
+            body = json.loads(request.content)
+            if len(self.calls) == 1:
+                return httpx.Response(200, json={"id": "resp_ask_1", "object": "response", "status": "completed",
+                                                 "model": body["model"], "output": [tool_call]})
+            return httpx.Response(200, json={"id": "resp_ask_2", "object": "response", "status": "completed",
+                                             "model": body["model"], "output": []})
+
+        self.proxy.transport = httpx.MockTransport(upstream)
+        first = await self.post(key["api_key"], {
+            "model": "自动优选",
+            "input": [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": "核对派发流程"}]}],
+        })
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(self.classify.await_count, 1)
+        second = await self.post(key["api_key"], {
+            "model": "自动优选",
+            "input": [
+                {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "核对派发流程"}]},
+                tool_call,
+                {"type": "function_call_output", "call_id": "call_ask_1", "output": '{"accepted":true}'},
+            ],
+        })
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(self.classify.await_count, 1)
+        self.assertEqual(json.loads(self.calls[0].content)["model"], json.loads(self.calls[1].content)["model"])

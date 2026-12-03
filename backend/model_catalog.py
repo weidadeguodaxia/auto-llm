@@ -25,6 +25,16 @@ CATALOG_URL = "https://raw.githubusercontent.com/openai/codex/main/codex-rs/mode
 DOCS_ROOT = "https://developers.openai.com/api/docs/models/"
 SEED_PATH = Path(__file__).with_name("model-catalog.seed.json")
 EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+CODEX_BASE_INSTRUCTIONS = (
+    "You are Codex, an AI coding assistant. Help the user complete their task. "
+    "Follow the user's instructions and the tools' specifications. "
+    "When you need missing information, preferences, or clarification from the user "
+    "and an interactive user-input tool is available, use it with concise options."
+)
+# Codex only exposes and accepts its interactive question prompt in Default mode
+# when the catalog entry declares request_user_input_async; on the wire it is a
+# standard Responses function tool, so all mapped and automatic models can use it.
+CODEX_EXPERIMENTAL_TOOLS = ("request_user_input_async",)
 MAX_BYTES = 4 * 1024 * 1024
 SYNC_SECONDS = 24 * 60 * 60
 SYNC_TIMEOUT_SECONDS = 60
@@ -192,10 +202,11 @@ class ModelCatalog:
                 "shell_type": "shell_command", "visibility": "list", "supported_in_api": True,
                 "priority": len(models), "availability_nux": None, "upgrade": None,
                 # Keep client instructions stable; remote synchronization imports capabilities only.
-                "base_instructions": "You are Codex, an AI coding assistant. Help the user complete their task. Follow the user's instructions and the tools' specifications.",
+                "base_instructions": CODEX_BASE_INSTRUCTIONS,
                 "support_verbosity": False, "default_verbosity": None, "apply_patch_tool_type": "freeform",
                 "truncation_policy": {"mode": "tokens", "limit": 10000},
-                "context_window": min(contexts, default=128000), "experimental_supported_tools": [],
+                "context_window": min(contexts, default=128000),
+                "experimental_supported_tools": list(CODEX_EXPERIMENTAL_TOOLS),
                 "input_modalities": ["text", "image"], "default_reasoning_summary": "none",
             })
         catalog["models"] = models
