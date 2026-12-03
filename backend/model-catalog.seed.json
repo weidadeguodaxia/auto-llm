@@ -1,7 +1,59 @@
 {
   "source": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/models-manager/models.json",
-  "synced_at": 1794677836.298195,
+  "synced_at": 1796299383.822556,
   "models": {
+    "gpt-6.2-sol": {
+      "codex_levels": [
+        {
+          "effort": "low",
+          "description": "low"
+        },
+        {
+          "effort": "medium",
+          "description": "medium"
+        },
+        {
+          "effort": "high",
+          "description": "high"
+        },
+        {
+          "effort": "xhigh",
+          "description": "xhigh"
+        },
+        {
+          "effort": "max",
+          "description": "max"
+        }
+      ],
+      "codex_default": "low",
+      "context_window": 500000
+    },
+    "gpt-6.2-astra": {
+      "codex_levels": [
+        {
+          "effort": "low",
+          "description": "low"
+        },
+        {
+          "effort": "medium",
+          "description": "medium"
+        },
+        {
+          "effort": "high",
+          "description": "high"
+        },
+        {
+          "effort": "xhigh",
+          "description": "xhigh"
+        },
+        {
+          "effort": "max",
+          "description": "max"
+        }
+      ],
+      "codex_default": "low",
+      "context_window": 272000
+    },
     "gpt-6-astra": {
       "codex_levels": [
         {
@@ -36,7 +88,7 @@
       ],
       "api_default": null,
       "api_source": "https://developers.openai.com/api/docs/models/gpt-6-astra",
-      "api_verified_at": 1794677835.2264364
+      "api_verified_at": 1796299380.8700771
     },
     "gpt-6.1-sol": {
       "codex_levels": [
@@ -62,7 +114,7 @@
         }
       ],
       "codex_default": "low",
-      "context_window": 272000,
+      "context_window": 500000,
       "api_efforts": [
         "low",
         "medium",
@@ -72,7 +124,7 @@
       ],
       "api_default": "medium",
       "api_source": "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
-      "api_verified_at": 1794677835.4038153
+      "api_verified_at": 1796299379.9586413
     },
     "gpt-6.1-terra": {
       "codex_levels": [
@@ -109,7 +161,7 @@
       ],
       "api_default": "medium",
       "api_source": "https://developers.openai.com/api/docs/models/gpt-6.1-terra",
-      "api_verified_at": 1794677835.2178545
+      "api_verified_at": 1796299380.9662206
     },
     "gpt-6-sol": {
       "codex_levels": [
@@ -146,7 +198,7 @@
       ],
       "api_default": "medium",
       "api_source": "https://developers.openai.com/api/docs/models/gpt-6-sol",
-      "api_verified_at": 1794677835.6371396
+      "api_verified_at": 1796299382.3409147
     },
     "gpt-6-luna": {
       "codex_levels": [
@@ -183,7 +235,7 @@
       ],
       "api_default": "medium",
       "api_source": "https://developers.openai.com/api/docs/models/gpt-6-luna",
-      "api_verified_at": 1794677835.6515605
+      "api_verified_at": 1796299381.7418947
     },
     "gpt-5.6-sol": {
       "codex_levels": [
@@ -209,7 +261,18 @@
         }
       ],
       "codex_default": "low",
-      "context_window": 272000
+      "context_window": 272000,
+      "api_efforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "api_default": "medium",
+      "api_source": "https://developers.openai.com/api/docs/models/gpt-5.6-sol",
+      "api_verified_at": 1796299381.9627285
     },
     "gpt-5.6-terra": {
       "codex_levels": [
@@ -235,7 +298,18 @@
         }
       ],
       "codex_default": "medium",
-      "context_window": 272000
+      "context_window": 272000,
+      "api_efforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "api_default": "medium",
+      "api_source": "https://developers.openai.com/api/docs/models/gpt-5.6-terra",
+      "api_verified_at": 1796299382.080995
     },
     "gpt-5.6-luna": {
       "codex_levels": [
@@ -261,7 +335,18 @@
         }
       ],
       "codex_default": "medium",
-      "context_window": 272000
+      "context_window": 272000,
+      "api_efforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "api_default": "medium",
+      "api_source": "https://developers.openai.com/api/docs/models/gpt-5.6-luna",
+      "api_verified_at": 1796299382.6877353
     },
     "gpt-daybreak-blue-latest": {
       "codex_levels": [
@@ -335,7 +420,17 @@
         }
       ],
       "codex_default": "medium",
-      "context_window": 272000
+      "context_window": 272000,
+      "api_efforts": [
+        "none",
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ],
+      "api_default": "medium",
+      "api_source": "https://developers.openai.com/api/docs/models/gpt-5.5",
+      "api_verified_at": 1796299383.8222694
     },
     "codex-auto-review": {
       "codex_levels": [

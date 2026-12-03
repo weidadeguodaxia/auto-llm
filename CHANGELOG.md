@@ -1,5 +1,10 @@
 # 更新记录
 
+## 0.26.2 — 2026-12-03
+
+- 新增只读 Codex 兼容性巡检脚本 `scripts/codex_compat_audit.py`（含离线单测）及项目内 Skill `.agents/skills/codex-compat-check/SKILL.md`：支持比对官方 `models.json` 新增字段与 `experimental_supported_tools`，并在隔离 `codex app-server` 中实测各工具的线协议效果与直连差异。
+- 刷新内置模型能力种子 `backend/model-catalog.seed.json`（纳入 `gpt-6.2-astra`、`gpt-6.2-sol`，共 14 个官方模型）；服务端运行时仍默认每 24 小时后台自动同步更新。
+
 ## 0.26.1 — 2026-12-03
 
 - 修复 Codex 配合 AutoLLM 使用时默认模式不弹出交互式「问题」选择卡片的问题。`/v1/models` 的 Codex 模型目录现为所有映射模型及自动优选声明 `request_user_input_async`（标准 Responses 函数工具），并在基础指令中提示在需要澄清时优先使用交互式提问工具；自动优选下的工具续轮保持绑定原模型与连接。
