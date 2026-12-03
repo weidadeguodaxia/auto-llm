@@ -6,6 +6,8 @@
 
 虚拟 API Key 表格的“使用密钥”提供可复制的 Codex TOML，按浏览器系统默认展示 macOS、Windows 或 Linux；配置在 `[features]` 中启用 `api_key_model_discovery`，以发现远程目录中的模型。已有 `[features]` 时应合并配置，避免重复声明。打开说明时通过管理员受保护接口读取对应虚拟 Key，使用 `experimental_bearer_token` 写入配置，关闭后从页面内存移除。配置文件包含明文 Key，应限制访问权限。旧摘要 Key 不能还原，可手动输入原先保存的 Key。启用自动优选时模型为 `自动优选`；否则可在下拉列表中选择该 Key 的可用目录映射，配置写入客户端模型名，也可以选择手动输入已授权的上游模型名。该选择只影响复制的配置，不修改 Key 授权。WSL 使用 Linux 路径。示例不代表所有真实上游或客户端场景均已验收。
 
+示例在 `[model_providers.auto_llm]` 中设置请求头 `x-openai-actor-authorization = "local-image-extension"`，并在 `[features]` 中启用 `image_generation`、`memories` 和 `multi_agent`。
+
 2026-11-15 已使用 Codex CLI 0.164.0 与正式虚拟 Key 验证自动优选连续两次本地工具调用及最终回复；三个业务请求均成功，并固定同一 Luna 模型和服务商。该定向联调不代表所有模型、生图或其他尚未支持的状态续接已通过验收。
 
 ## 已确定的身份与凭据方案

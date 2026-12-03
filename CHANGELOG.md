@@ -1,5 +1,9 @@
 # 更新记录
 
+## 0.26.3 — 2026-12-04
+
+- 虚拟 API Key 的「使用密钥」配置示例加入 Codex 生图请求头，并启用生图、记忆和多 Agent。
+
 ## 0.26.2 — 2026-12-03
 
 - 新增只读 Codex 兼容性巡检脚本 `scripts/codex_compat_audit.py`（含离线单测）及项目内 Skill `.agents/skills/codex-compat-check/SKILL.md`：支持比对官方 `models.json` 新增字段与 `experimental_supported_tools`，并在隔离 `codex app-server` 中实测各工具的线协议效果与直连差异。

@@ -45,13 +45,28 @@ function KeyGuide({ item, data, config, os, setOs, close }: { item: VirtualKey; 
     void api<{ api_key: string }>(`/api/virtual-keys/${item.id}/reveal`, {}).then((result) => { if (current) setValue(result.api_key); }).catch(() => { if (current) setError("无法读取密钥，请关闭后重试。"); }).finally(() => { if (current) setLoading(false); });
     return () => { current = false; };
   }, [item.id, item.key_revealable]);
-  const toml = `model_provider = "auto_llm"\nmodel = ${JSON.stringify(model)}\n\n[features]\napi_key_model_discovery = true\n\n[model_providers.auto_llm]\nname = "Auto LLM"\nbase_url = ${JSON.stringify(`${window.location.origin}/v1`)}\nmodel_catalog_url = ${JSON.stringify(`${window.location.origin}/v1/models`)}\nwire_api = "responses"\nexperimental_bearer_token = ${JSON.stringify(value)}`;
+  const toml = `model_provider = "auto_llm"
+model = ${JSON.stringify(model)}
+
+[model_providers.auto_llm]
+base_url = ${JSON.stringify(`${window.location.origin}/v1`)}
+name = "Auto LLM"
+model_catalog_url = ${JSON.stringify(`${window.location.origin}/v1/models`)}
+wire_api = "responses"
+experimental_bearer_token = ${JSON.stringify(value)}
+http_headers = { "x-openai-actor-authorization" = "local-image-extension" }
+
+[features]
+api_key_model_discovery = true
+image_generation = true
+memories = true
+multi_agent = true`;
   return <div className="modal-backdrop key-guide-backdrop" onClick={close}><section className="help-dialog key-guide" role="dialog" aria-modal="true" aria-labelledby="key-guide-title" onClick={(event) => event.stopPropagation()}>
     <div className="dialog-heading"><div><h2 id="key-guide-title">在 Codex 中使用密钥</h2><p className="muted">{item.name} · {item.key_prefix}…</p></div><button className="icon-button" autoFocus aria-label="关闭使用说明" onClick={close}><X size={18} /></button></div>
     <div className="guide-tabs" role="tablist" aria-label="操作系统">{(["macOS", "Windows", "Linux"] as const).map((platform) => <button key={platform} role="tab" aria-selected={os === platform} onClick={() => setOs(platform)}>{platform}</button>)}</div>
     <div role="tabpanel" className="guide-content">
       <p>将以下配置添加到 <code>{os === "Windows" ? "%USERPROFILE%\\.codex\\config.toml" : "~/.codex/config.toml"}</code> 的开头。已有配置请合并相应设置，避免重复。</p>
-      <p>模型列表需要开启 <code>api_key_model_discovery</code>。如果已有 <code>[features]</code>，请在该节中添加或更新此项，不要重复创建该节。</p>
+      <p>示例已启用模型发现、生图、记忆和多 Agent。</p>
       {os === "Windows" && <p className="muted">使用 WSL 时，请切换到 Linux 选项并在 WSL 内配置。</p>}
       {!item.auto_enabled && <><label className="guide-model">默认模型<select value={modelChoice} onChange={(e) => { setModelChoice(e.target.value); setCopied(false); }}>
         {availableModels.map((m) => <option key={m.id} value={m.id}>{m.name || m.id}</option>)}
