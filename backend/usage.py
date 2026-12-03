@@ -253,6 +253,14 @@ class UsageCapture:
         self.terminal = True
         self.fields.update(outcome="failed", error_summary=f"流请求失败（{code}）")
 
+    def image_result(self, body):
+        self.terminal = True
+        self.fields["outcome"] = "completed"
+        if isinstance(body.get("usage"), dict):
+            self.read_usage(body["usage"])
+        if self.pinned_rate and self.pinned_rate.get("kind") == "image":
+            self._charge_pinned(body)
+
     def event(self, body):
         if not isinstance(body, dict):
             return

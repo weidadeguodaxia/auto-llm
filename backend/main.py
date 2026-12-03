@@ -1692,6 +1692,8 @@ def extract_latest_user_text(items: list[dict[str, Any]]) -> str:
 
 # Build first, then start the app. One origin serves both UI and API.
 import sys
+from backend.image_api import build_router as build_image_router
+app.include_router(build_image_router(sys.modules[__name__]))
 from backend.access_api import build_router as build_access_router
 app.include_router(build_access_router(sys.modules[__name__]))
 

@@ -249,16 +249,31 @@ class BusinessProxy:
             raise ProxyError(401, "invalid_credentials")
 
     async def _request(self, method: str, base_url: str, api_key: str,
-                       path: str, payload: dict | None = None, *, quota=None) -> tuple[dict, int, dict[str, str]]:
+                       path: str, payload: dict | None = None, *, quota=None, image_extension=False) -> tuple[dict, int, dict[str, str]]:
         self._validate_request(base_url, api_key)
         await self._admit()
         try:
             try:
                 async with asyncio.timeout(self.settings.timeout_seconds):
                     async with self._client() as client:
-                        request = client.build_request(method, base_url + path,
-                            headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"}, json=payload)
-                        response = await _send(client, request, payload, quota)
+                        headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+                        images = path == "/images/generations"
+                        if images and image_extension:
+                            headers["x-openai-actor-authorization"] = "local-image-extension"
+                        request = client.build_request(method, base_url + path, headers=headers, json=payload)
+                        response = await _send(client, request, payload, quota, stream=images)
+                        if images:
+                            content = bytearray()
+                            try:
+                                if response.is_success:
+                                    async for chunk in response.aiter_bytes():
+                                        if len(content) + len(chunk) > self.settings.stream_max_event_bytes:
+                                            raise ProxyError(502, "invalid_response")
+                                        content.extend(chunk)
+                            finally:
+                                await response.aclose()
+                        else:
+                            content = response.content
             except (TimeoutError, httpx.TimeoutException):
                 raise ProxyError(504, "timeout") from None
             except TLSConfigurationError:
@@ -280,7 +295,7 @@ class BusinessProxy:
             media_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
             if media_type != "application/json":
                 raise ValueError
-            body = json.loads(response.content, object_pairs_hook=_unique_object, parse_constant=_invalid_constant, parse_float=_finite_float)
+            body = json.loads(content, object_pairs_hook=_unique_object, parse_constant=_invalid_constant, parse_float=_finite_float)
             if not isinstance(body, dict):
                 raise ValueError
             # JSON permits escaped surrogate code units, but response encoding
@@ -315,6 +330,17 @@ class BusinessProxy:
         body["model"] = public_model
         if body.get("error") is not None:
             body["error"] = {"code": "upstream_error", "message": _MESSAGES["upstream_error"]}
+        return ProxyResult(body=body, status_code=status, headers=headers)
+
+    async def generate_images(self, base_url, api_key, payload, *, quota=None, image_extension=False):
+        body, status, headers = await self._request("POST", base_url, api_key, "/images/generations", payload,
+                                                   quota=quota, image_extension=image_extension)
+        data = body.get("data")
+        if (body.get("error") is not None or body.get("status", "completed") != "completed"
+                or "response" in body or "output" in body or not isinstance(data, list) or not data
+                or any(not isinstance(item, dict) or not any(isinstance(item.get(k), str) and item[k]
+                       for k in ("b64_json", "url")) for item in data)):
+            raise ProxyError(502, "invalid_response", headers)
         return ProxyResult(body=body, status_code=status, headers=headers)
 
     async def open_stream(self, base_url: str, api_key: str, payload: dict[str, Any], public_model: str, *, quota=None):

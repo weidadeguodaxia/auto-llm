@@ -1,5 +1,9 @@
 # 更新记录
 
+## 0.27.0 — 2026-12-04
+
+- 修复 Codex 原生 Imagegen 新建图片返回 405：managed 新增同步 `POST /v1/images/generations`，沿用虚拟 Key、服务商白名单和额度账本，保留图片结果；不改变 Responses 图像工具的行为。
+
 ## 0.26.3 — 2026-12-04
 
 - 虚拟 API Key 的「使用密钥」配置示例加入 Codex 生图请求头，并启用生图、记忆和多 Agent。

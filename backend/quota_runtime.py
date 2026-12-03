@@ -67,7 +67,7 @@ async def _write(operation):
 
 class RequestQuota:
     @classmethod
-    def check(cls, usage_store, quota_store, key_id, request_id=None):
+    def check(cls, usage_store, quota_store, key_id, request_id=None, image_generation=False):
         """Snapshot activation at authentication, not the optional statistics price snapshot."""
         try:
             usage = usage_store()
@@ -82,10 +82,11 @@ class RequestQuota:
             raise _rejection(error) from None
         except Exception:
             raise _unavailable() from None
-        return cls(usage, ledger, key_id, request_id or uuid.uuid4().hex)
+        return cls(usage, ledger, key_id, request_id or uuid.uuid4().hex, image_generation=image_generation)
 
-    def __init__(self, usage, ledger, key_id, request_id):
+    def __init__(self, usage, ledger, key_id, request_id, *, image_generation=False):
         self.usage, self.ledger = usage, ledger
+        self.image_generation = image_generation
         self.key_id, self.request_id = key_id, request_id
         self.rate = None
         self.amount = None  # None is unknown. Zero is a valid, known charge.
@@ -105,6 +106,8 @@ class RequestQuota:
             try:
                 document = quota_pricing.pricing_document(self.usage)
                 self.rate = quota_pricing.quote(document, body['model'], body, allow_reference=True)
+                if self.image_generation and self.rate.get('kind') != 'image':
+                    raise quota_pricing.QuotaPriceError('独立生图接口需要图像模型费率，不能按文本价格结算')
                 windows = self.ledger.admit(self.key_id, self.request_id)
                 self.amount = Decimal(0)  # Cancellation while SQLite commits: not sent yet.
                 self.admitted = True
