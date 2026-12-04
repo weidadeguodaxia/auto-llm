@@ -177,6 +177,18 @@ UPSTREAM_FAILURES = frozenset({
 })
 
 
+_IMAGE_PATHS = frozenset({"/images/generations", "/images/edits"})
+
+
+def _validate_image_response(body: dict, headers: dict[str, str]) -> None:
+    data = body.get("data")
+    if (body.get("error") is not None or body.get("status", "completed") != "completed"
+            or "response" in body or "output" in body or not isinstance(data, list) or not data
+            or any(not isinstance(item, dict) or not any(isinstance(item.get(k), str) and item[k]
+                   for k in ("b64_json", "url")) for item in data)):
+        raise ProxyError(502, "invalid_response", headers)
+
+
 async def _send(client, request, payload, quota, *, stream=False):
     if quota is not None:
         await quota.admit(payload)
@@ -249,7 +261,10 @@ class BusinessProxy:
             raise ProxyError(401, "invalid_credentials")
 
     async def _request(self, method: str, base_url: str, api_key: str,
-                       path: str, payload: dict | None = None, *, quota=None, image_extension=False) -> tuple[dict, int, dict[str, str]]:
+                       path: str, payload: dict | None = None, *, quota=None, image_extension=False,
+                       form_data: dict[str, str] | None = None,
+                       files: list[tuple[str, tuple[str, bytes, str]]] | None = None,
+                       quota_payload: dict | None = None) -> tuple[dict, int, dict[str, str]]:
         self._validate_request(base_url, api_key)
         await self._admit()
         try:
@@ -257,11 +272,17 @@ class BusinessProxy:
                 async with asyncio.timeout(self.settings.timeout_seconds):
                     async with self._client() as client:
                         headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
-                        images = path == "/images/generations"
+                        images = path in _IMAGE_PATHS
                         if images and image_extension:
                             headers["x-openai-actor-authorization"] = "local-image-extension"
-                        request = client.build_request(method, base_url + path, headers=headers, json=payload)
-                        response = await _send(client, request, payload, quota, stream=images)
+                        if files is not None or form_data is not None:
+                            request = client.build_request(method, base_url + path, headers=headers,
+                                                           data=form_data, files=files)
+                        else:
+                            request = client.build_request(method, base_url + path, headers=headers, json=payload)
+                        response = await _send(client, request,
+                                               quota_payload if quota_payload is not None else payload,
+                                               quota, stream=images)
                         if images:
                             content = bytearray()
                             try:
@@ -332,16 +353,26 @@ class BusinessProxy:
             body["error"] = {"code": "upstream_error", "message": _MESSAGES["upstream_error"]}
         return ProxyResult(body=body, status_code=status, headers=headers)
 
-    async def generate_images(self, base_url, api_key, payload, *, quota=None, image_extension=False):
-        body, status, headers = await self._request("POST", base_url, api_key, "/images/generations", payload,
-                                                   quota=quota, image_extension=image_extension)
-        data = body.get("data")
-        if (body.get("error") is not None or body.get("status", "completed") != "completed"
-                or "response" in body or "output" in body or not isinstance(data, list) or not data
-                or any(not isinstance(item, dict) or not any(isinstance(item.get(k), str) and item[k]
-                       for k in ("b64_json", "url")) for item in data)):
-            raise ProxyError(502, "invalid_response", headers)
+    async def _image_request(self, path: str, base_url: str, api_key: str, payload: dict | None = None, *,
+                             quota=None, image_extension=False, form_data: dict[str, str] | None = None,
+                             files: list[tuple[str, tuple[str, bytes, str]]] | None = None,
+                             quota_payload: dict | None = None) -> ProxyResult:
+        body, status, headers = await self._request("POST", base_url, api_key, path, payload,
+                                                    quota=quota, image_extension=image_extension,
+                                                    form_data=form_data, files=files, quota_payload=quota_payload)
+        _validate_image_response(body, headers)
         return ProxyResult(body=body, status_code=status, headers=headers)
+
+    async def generate_images(self, base_url, api_key, payload, *, quota=None, image_extension=False,
+                              quota_payload=None):
+        return await self._image_request("/images/generations", base_url, api_key, payload,
+                                         quota=quota, image_extension=image_extension, quota_payload=quota_payload)
+
+    async def edit_images(self, base_url, api_key, payload=None, *, quota=None, image_extension=False,
+                          form_data=None, files=None, quota_payload=None):
+        return await self._image_request("/images/edits", base_url, api_key, payload,
+                                         quota=quota, image_extension=image_extension,
+                                         form_data=form_data, files=files, quota_payload=quota_payload)
 
     async def open_stream(self, base_url: str, api_key: str, payload: dict[str, Any], public_model: str, *, quota=None):
         """Return an owned stream only after the upstream status and headers pass."""

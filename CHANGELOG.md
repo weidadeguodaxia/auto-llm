@@ -1,5 +1,9 @@
 # 更新记录
 
+## 0.28.0 — 2026-12-05
+
+- 修复 Codex 原生 Imagegen 图生图与 OpenAI SDK 改图返回 405：managed 新增同步 `POST /v1/images/edits`，同时支持 Codex 原生 JSON（`images`/`mask`/`input_fidelity` 等字段及 `x-openai-actor-authorization: local-image-extension` 头透传）与标准 `multipart/form-data`（`image`/`image[]`/`mask` 上传，无新增第三方依赖），沿用虚拟 Key 鉴权、模型映射、服务商白名单、图像额度账本及请求/响应体积保护；仍不支持流式或部分图片。
+
 ## 0.27.1 — 2026-12-04
 
 - 扩展 `/v1/models` 的 Codex 兼容标准函数工具清单：在已有 `request_user_input_async` 基础上新增 `send_user_message_async`（兼容 `< 0.166.0` 旧版 Codex 客户端交互式提问）与 `send_message_to_user_async`（支持任务进行中推送异步状态/阻塞通知），并同步更新基础指令、巡检白名单与回归测试；不透传 OpenAI 专有 `code_mode_only` / `use_responses_lite` / `namespace` 非必要工具以保障多厂商上游与 `自动优选` 兼容。

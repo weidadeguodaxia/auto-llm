@@ -8,7 +8,7 @@
 
 示例在 `[model_providers.auto_llm]` 中设置请求头 `x-openai-actor-authorization = "local-image-extension"`，并在 `[features]` 中启用 `image_generation`、`memories` 和 `multi_agent`。
 
-Codex 原生 Imagegen 新建图片走 `POST /v1/images/generations`（同步 JSON），不是 `/v1/responses` 的 `image_generation` 工具。请显式指定图像模型；服务端按虚拟 Key 的服务商顺序和白名单选择连接，返回上游 `data` 图片，不抓取图片 URL。若开启额度管理，出站前须有该模型的图像费率；成功但用量缺失或不完整时交付图片、保留待核账记录，不猜测费用。图片响应的解码后 JSON 大小沿用 `AUTO_LLM_STREAM_MAX_EVENT_BYTES` 上限（默认 32 MiB）。此接口不支持编辑、流式或部分图片。
+Codex 原生 Imagegen 新建图片走 `POST /v1/images/generations`（同步 JSON），图生图/编辑图片走 `POST /v1/images/edits`（同时支持 Codex 原生同步 JSON 与 OpenAI SDK 的 `multipart/form-data`），不是 `/v1/responses` 的 `image_generation` 工具。请显式指定图像模型；服务端按虚拟 Key 的服务商顺序和白名单选择连接，返回上游 `data` 图片，不抓取图片 URL。若开启额度管理，出站前须有该模型的图像费率；成功但用量缺失或不完整时交付图片、保留待核账记录，不猜测费用。改图请求体默认上限为 64 MiB（可通过 `AUTO_LLM_IMAGE_MAX_REQUEST_BYTES` 调整），图片响应的解码后 JSON 大小沿用 `AUTO_LLM_STREAM_MAX_EVENT_BYTES` 上限（默认 32 MiB）。两个独立图像接口均不支持流式或部分图片。
 
 2026-11-15 已使用 Codex CLI 0.164.0 与正式虚拟 Key 验证自动优选连续两次本地工具调用及最终回复；三个业务请求均成功，并固定同一 Luna 模型和服务商。该定向联调不代表所有模型、生图或其他尚未支持的状态续接已通过验收。
 
