@@ -286,7 +286,8 @@ class CodexCatalogProtocolTests(AccessApiFixture):
 
         self.assertGreaterEqual(len(posts), 2)
         tool_names = [tool.get("name") for tool in posts[0].get("tools", []) if tool.get("type") == "function"]
-        self.assertIn("request_user_input_async", tool_names)
+        self.assertEqual(tool_names.count("request_user_input_async"), 1)
+        self.assertEqual(tool_names.count("send_message_to_user_async"), 1)
         tool_outputs = [item for item in posts[1]["input"] if item.get("type") == "function_call_output"
                         and item.get("call_id") == "call_ask_1"]
         self.assertEqual([item["output"] for item in tool_outputs], ['{"accepted":true}'])

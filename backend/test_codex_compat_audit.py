@@ -15,13 +15,22 @@ class CodexCompatAuditTests(unittest.TestCase):
                     "default_reasoning_level": "medium",
                     "tool_mode": "code_mode_only",
                     "use_responses_lite": True,
-                    "experimental_supported_tools": ["request_user_input_async", "clock"],
+                    "experimental_supported_tools": [
+                        "request_user_input_async",
+                        "send_user_message_async",
+                        "send_message_to_user_async",
+                        "clock",
+                    ],
                 },
             ],
         }
         seed = {"models": {"gpt-6.2-sol": {}}}
         report = audit_official_catalog(official, seed)
         self.assertFalse(report["has_unknowns"])
+        self.assertEqual(
+            report["emitted_experimental_tools"],
+            ["request_user_input_async", "send_user_message_async", "send_message_to_user_async"],
+        )
         self.assertEqual(report["unknown_model_fields"], [])
         self.assertEqual(report["unknown_experimental_tools"], {})
         self.assertEqual(report["seed_diff"], {"missing_from_seed": [], "removed_from_official": []})

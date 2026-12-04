@@ -96,8 +96,6 @@ REVIEWED_EXCLUDED_FIELDS: dict[str, str] = {
 
 # Known official experimental_supported_tools intentionally NOT enabled in AutoLLM.
 REVIEWED_EXCLUDED_TOOLS: dict[str, str] = {
-    "send_user_message_async": "Legacy alias of request_user_input_async (already enabled directly)",
-    "send_message_to_user_async": "Plain async status/message tool without interactive option card",
     "clock": "Adds namespace tool 'clock'; not required for core coding or user-input prompts",
     "literature_search_query": "No standard wire effect outside specialized OpenAI environments",
     "multi_agent_v2_in_code_mode": "Only applies under proprietary code_mode_only",

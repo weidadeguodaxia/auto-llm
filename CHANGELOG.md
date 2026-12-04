@@ -1,5 +1,9 @@
 # 更新记录
 
+## 0.27.1 — 2026-12-04
+
+- 扩展 `/v1/models` 的 Codex 兼容标准函数工具清单：在已有 `request_user_input_async` 基础上新增 `send_user_message_async`（兼容 `< 0.166.0` 旧版 Codex 客户端交互式提问）与 `send_message_to_user_async`（支持任务进行中推送异步状态/阻塞通知），并同步更新基础指令、巡检白名单与回归测试；不透传 OpenAI 专有 `code_mode_only` / `use_responses_lite` / `namespace` 非必要工具以保障多厂商上游与 `自动优选` 兼容。
+
 ## 0.27.0 — 2026-12-04
 
 - 修复 Codex 原生 Imagegen 新建图片返回 405：managed 新增同步 `POST /v1/images/generations`，沿用虚拟 Key、服务商白名单和额度账本，保留图片结果；不改变 Responses 图像工具的行为。

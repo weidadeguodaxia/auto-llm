@@ -531,7 +531,10 @@ class CatalogApiTests(AccessApiFixture):
         response = await self.models(key["api_key"])
         self.assertEqual(response.json()["models"][0]["supported_reasoning_levels"], [])
         self.assertIsNone(response.json()["models"][0]["default_reasoning_level"])
-        self.assertEqual(response.json()["models"][0]["experimental_supported_tools"], ["request_user_input_async"])
+        self.assertEqual(
+            response.json()["models"][0]["experimental_supported_tools"],
+            ["request_user_input_async", "send_user_message_async", "send_message_to_user_async"],
+        )
         result = await self.post(key["api_key"], {"model": "unknown-raw-model", "input": "synthetic task", "reasoning": {"effort": "none"}})
         self.assertEqual(result.status_code, 200)
 
@@ -542,7 +545,10 @@ class CatalogApiTests(AccessApiFixture):
         self.assertIn("自动优选", slugs)
         self.assertIn("auto-sol", slugs)
         for entry in catalog["models"]:
-            self.assertIn("request_user_input_async", entry["experimental_supported_tools"])
+            self.assertEqual(
+                entry["experimental_supported_tools"],
+                ["request_user_input_async", "send_user_message_async", "send_message_to_user_async"],
+            )
         args = json.dumps({"questions": [{"title": "请选择派发方式", "options": ["自动派发（推荐）", "手动派发"]}]},
                           ensure_ascii=False)
         tool_call = {"id": "fc_ask_1", "type": "function_call", "call_id": "call_ask_1",

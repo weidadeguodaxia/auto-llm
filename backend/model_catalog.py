@@ -29,12 +29,19 @@ CODEX_BASE_INSTRUCTIONS = (
     "You are Codex, an AI coding assistant. Help the user complete their task. "
     "Follow the user's instructions and the tools' specifications. "
     "When you need missing information, preferences, or clarification from the user "
-    "and an interactive user-input tool is available, use it with concise options."
+    "and an interactive user-input tool is available, use it with concise options. "
+    "When an async user-message tool is available and a blocker or key finding needs "
+    "immediate user attention during ongoing work, send a concise update with it."
 )
-# Codex only exposes and accepts its interactive question prompt in Default mode
-# when the catalog entry declares request_user_input_async; on the wire it is a
-# standard Responses function tool, so all mapped and automatic models can use it.
-CODEX_EXPERIMENTAL_TOOLS = ("request_user_input_async",)
+# Codex exposes interactive questions and async progress notices in Default mode
+# via these standard OpenAI Responses function tools, so all mapped and automatic
+# models can use them safely across gateways. send_user_message_async is kept as
+# the legacy alias for older Codex clients (< 0.166.0) and deduplicates on newer ones.
+CODEX_EXPERIMENTAL_TOOLS = (
+    "request_user_input_async",
+    "send_user_message_async",
+    "send_message_to_user_async",
+)
 MAX_BYTES = 4 * 1024 * 1024
 SYNC_SECONDS = 24 * 60 * 60
 SYNC_TIMEOUT_SECONDS = 60
