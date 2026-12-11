@@ -1,5 +1,9 @@
 # 更新记录
 
+## 0.28.1 — 2026-12-11
+
+- 修复开启额度后请求 `gpt-image-2.6`（含日期快照）返回 `422 quota_price_unavailable`（上游模型未配置可用美元费率）：在计价目录解析 `catalog_name` 中将 `gpt-image-2.6` 映射到官方 2.6 生图费率（优先 `gpt-image-2.6-sunburst`，回落 `gpt-image-2.6-flare`；官方目录如直接收录 `gpt-image-2.6` 则精确项优先），同时支持独立 `/v1/images/generations`、`/v1/images/edits`、`/v1/responses` 直连及 `image_generation` 工具计价，不改写实际发往上游的模型名。
+
 ## 0.28.0 — 2026-12-05
 
 - 修复 Codex 原生 Imagegen 图生图与 OpenAI SDK 改图返回 405：managed 新增同步 `POST /v1/images/edits`，同时支持 Codex 原生 JSON（`images`/`mask`/`input_fidelity` 等字段及 `x-openai-actor-authorization: local-image-extension` 头透传）与标准 `multipart/form-data`（`image`/`image[]`/`mask` 上传，无新增第三方依赖），沿用虚拟 Key 鉴权、模型映射、服务商白名单、图像额度账本及请求/响应体积保护；仍不支持流式或部分图片。

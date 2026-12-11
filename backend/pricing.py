@@ -303,16 +303,28 @@ async def fetch_prices(*, transport=None, require_full_page=False):
     return _document(parser)
 
 
+_IMAGE_MODEL_ALIASES = {
+    'gpt-image-2.6': ('gpt-image-2.6-sunburst', 'gpt-image-2.6-flare'),
+}
+
+
 def catalog_name(document, model):
     official = document.get('models', {})
-    if model in official or model in document.get('image_models', {}):
+    images = document.get('image_models', {})
+    if model in official or model in images:
         return model
     base = gemini_effort_base(model)
     # Leave exact contracts to quota_pricing rather than shadowing them with an inferred official rate.
     if base in official and model not in document.get('contract_rates', {}):
         return base
     # Keep existing date-snapshot lookup independent of the Gemini alias rule.
-    return re.sub(r'-\d{4}-\d{2}-\d{2}$', '', model)
+    stripped = re.sub(r'-\d{4}-\d{2}-\d{2}$', '', model)
+    if stripped in official or stripped in images:
+        return stripped
+    for target in _IMAGE_MODEL_ALIASES.get(stripped, ()):
+        if target in images:
+            return target
+    return stripped
 
 
 def estimate(row, document, supported=True):

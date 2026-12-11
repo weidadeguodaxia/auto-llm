@@ -278,3 +278,21 @@ class NativeImagesTests(AccessApiFixture):
         self.assertEqual((await self.images(CODEX_EDIT_BODY, path=EDIT_PATH)).status_code, 502)
         self.assertEqual(self.rows('state,amount_usd', 'quota_requests'), [
             ('pending', None), ('settled', '0'), ('settled', '0')])
+
+    async def test_gpt_image_2_6_alias_uses_official_2_6_image_rate(self):
+        self.enable(image_model='gpt-image-2.6-sunburst')
+        gen_body = {**CODEX_BODY, 'model': 'gpt-image-2.6'}
+        r1 = await self.images(gen_body)
+        self.assertEqual((r1.status_code, r1.json()), (200, self.upstream_body))
+        self.assertEqual(json.loads(self.calls[0].content)['model'], 'gpt-image-2.6')
+        edit_body = {**CODEX_EDIT_BODY, 'model': 'gpt-image-2.6'}
+        r2 = await self.images(edit_body, path=EDIT_PATH)
+        self.assertEqual((r2.status_code, r2.json()), (200, self.upstream_body))
+        self.assertEqual(json.loads(self.calls[1].content)['model'], 'gpt-image-2.6')
+        self.assertEqual(self.rows('state,amount_usd', 'quota_requests'), [
+            ('settled', str(COST)), ('settled', str(COST))])
+        rows = self.rows('endpoint,upstream_model,status,cost_usd')
+        self.assertEqual([(ep, m, st, Decimal(str(c))) for ep, m, st, c in rows], [
+            (PATH, 'gpt-image-2.6', 200, COST),
+            (EDIT_PATH, 'gpt-image-2.6', 200, COST),
+        ])

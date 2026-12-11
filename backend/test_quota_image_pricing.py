@@ -60,3 +60,42 @@ class ImagePricingTests(TestCase):
         for b in ({'input':[{'type':'input_audio'}]}, {'service_tier':'priority'}, {'output_format':'svg'},
                   {'tools':[{'type':'image_generation','model':MODEL}]}, {'tools':[{'type':'web_search'}]}):
             with self.assertRaises(QuotaPriceError): quote(self.doc, MODEL, b)
+
+    def test_gpt_image_2_6_alias_maps_to_official_2_6_image_rates(self):
+        from backend.quota_image_tool import tool_charge, tool_quote
+
+        for name in ('gpt-image-2.6', 'gpt-image-2.6-2026-11-18'):
+            rate = quote(self.doc, name, {})
+            self.assertEqual(rate, self.rate)
+            self.assertEqual(charge(rate, {'usage': USAGE}), COST)
+
+        flare_only = {'image_models': {'gpt-image-2.6-flare': deepcopy(RATES)}}
+        flare_rate = quote(flare_only, 'gpt-image-2.6', {})
+        self.assertEqual(flare_rate['model'], 'gpt-image-2.6-flare')
+        self.assertEqual(charge(flare_rate, {'usage': USAGE}), COST)
+
+        exact_rates = deepcopy(RATES)
+        exact_rates['image']['output'] = 40
+        exact_doc = {'image_models': {MODEL: deepcopy(RATES), 'gpt-image-2.6': exact_rates}}
+        self.assertEqual(quote(exact_doc, 'gpt-image-2.6', {})['model'], 'gpt-image-2.6')
+        self.assertEqual(quote(exact_doc, 'gpt-image-2.6', {})['image']['output'], '40')
+
+        for missing_doc, missing_name in (
+            ({'image_models': {'gpt-image-2': deepcopy(RATES)}}, 'gpt-image-2.6'),
+            (self.doc, 'gpt-image-2.6-unknown'),
+            (self.doc, 'gpt-image-2.6-4k'),
+        ):
+            with self.subTest(name=missing_name), self.assertRaises(QuotaPriceError):
+                quote(missing_doc, missing_name, {})
+
+        tool = {'type': 'image_generation', 'model': 'gpt-image-2.6'}
+        pinned = tool_quote(self.doc, [tool])
+        self.assertEqual(pinned['model'], MODEL)
+        self.assertEqual(pinned['tool_model'], 'gpt-image-2.6')
+        response = {
+            'status': 'completed',
+            'tools': [tool],
+            'output': [{'type': 'image_generation_call', 'status': 'completed'}],
+            'tool_usage': {'image_gen': USAGE},
+        }
+        self.assertEqual(tool_charge(pinned, response), COST)
