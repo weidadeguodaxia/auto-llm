@@ -159,13 +159,12 @@ def quote(document, upstream_model, body, *, allow_reference=False):
         raise UnsupportedMedia('此 Responses 路由不支持原生音频输入；请先转写为文本')
     if media & {'input_video', 'video_url'}:
         raise UnsupportedMedia('此 Responses 路由不支持原生视频输入；请提交关键帧图片或字幕')
-    if media and not is_image and not (gemini and 'input_file' not in media) and (
+    if 'input_file' in media and not is_image and (
             not vision or rate['contract'] or rate.get('fast', {}).get('contract')):
-        label = '文件' if 'input_file' in media else '图片'
-        raise QuotaPriceError(f'此模型没有可核实的{label}输入费率；请选择支持视觉输入的模型')
+        raise QuotaPriceError('此模型没有可核实的文件输入费率；请选择支持视觉输入的模型')
     if is_image and 'input_file' in media:
         raise UnsupportedMedia('生图模型不接受文件输入；请提交图片或使用视觉模型读取文档')
-    if media and vision and not is_image:
+    if media and not is_image and not gemini:
         rate['vision_input'] = True
     tools = body.get('tools', [])
     if not isinstance(tools, list):

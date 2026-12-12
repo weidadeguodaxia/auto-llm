@@ -117,7 +117,14 @@ class QuotaRuntimeTests(AccessApiFixture):
         self.handler(respond)
         result = await self.request(model=base, reasoning={'effort': 'high'})
         self.assertEqual(result.status_code, 200, result.text)
-        self.assertEqual(self.rows(), [('settled', '0.00006')])
+        image = [{'role': 'user', 'content': [{'type': 'input_image', 'image_url': 'data:image/png;base64,AA=='}]}]
+        img_result = await self.request(model=base, reasoning={'effort': 'high'}, input=image)
+        self.assertEqual(img_result.status_code, 200, img_result.text)
+        file_result = await self.request(model=base, reasoning={'effort': 'high'},
+                                         input=[{'role': 'user', 'content': [{'type': 'input_file', 'file_id': 'file-1'}]}])
+        self.assertEqual(file_result.status_code, 422, file_result.text)
+        self.assertEqual(file_result.json()['error']['code'], 'quota_price_unavailable')
+        self.assertEqual(self.rows(), [('settled', '0.00006'), ('settled', '0.00006')])
 
     async def test_real_ledger_image_direct_and_tool_costs_via_mock_responses(self):
         from backend.test_quota_image_pricing import MODEL, RATES, COST, USAGE as IMAGE_USAGE

@@ -1,5 +1,9 @@
 # 更新记录
 
+## 0.28.3 — 2026-12-12
+
+- 修复开启额度后 `/v1/responses` 请求携带图片输入（`input_image` / `image_url` / `computer_screenshot`）在非内置视觉白名单模型（如 Claude、新型号）或使用手动约定价/参考价模型上返回 `422 quota_price_unavailable`（此模型没有可核实的图片输入费率）：凡已有可用文本费率的非独立生图模型均默认沿用其现有文本 Token 费率合并结算图片输入（`input_tokens_details.image_tokens` 不重复计费，用量矛盾及非 Gemini 图像输出仍进入待核对）；文档输入（`input_file`）与音视频输入拦截规则保持不变。
+
 ## 0.28.2 — 2026-12-12
 
 - 修复「更新模型能力」因 Codex 官方目录新增非 API 思考模式（如 `gpt-6.3-astra` 的 `persistent`）导致同步失败返回 502：`parse_official()` 改为按 wire `EFFORTS` 过滤 Codex 专属编排/执行模式（同时保留合法标识符与去重校验），`validate_document()` 继续严格校验本地缓存仅含 wire 等级；手动和后台同步失败时补充安全日志摘要（仅记录异常类型，不泄露响应体或路径）。

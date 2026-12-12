@@ -84,8 +84,14 @@ class QuotaPriceTests(TestCase):
             charge(rate, {'usage': {**usage, 'input_tokens_details': {'image_tokens': 101, 'cached_tokens': 20}}})
         with self.assertRaises(QuotaPriceError):
             charge(rate, {'usage': {**usage, 'input_tokens_details': {'image_tokens': 60}}})
+        other = quote({'contract_rates': {'other-model': RATE}}, 'other-model', body)
+        self.assertEqual(charge(other, {'usage': {
+            **usage, 'output_tokens_details': {'text_tokens': 40, 'reasoning_tokens': 10},
+        }}), cost)
         with self.assertRaises(QuotaPriceError):
-            quote({'contract_rates': {'other-model': RATE}}, 'other-model', body)
+            charge(other, {'usage': usage})  # Non-Gemini image output still fails closed.
+        with self.assertRaises(QuotaPriceError):
+            quote({'contract_rates': {'other-model': RATE}}, 'other-model', {'input': [{'type': 'input_file'}]})
         with self.assertRaises(QuotaPriceError):
             quote({}, 'gemini-unpriced', body)
 
@@ -154,7 +160,7 @@ class QuotaPriceTests(TestCase):
 
     def test_fail_closed_for_uncertain_price_or_usage(self):
         for changed in ({'service_tier':'priority'}, {'tools':[{'type':'image_generation'}]},
-                        {'input':[{'role':'user','content':[{'type':'input_image'}]}]}):
+                        {'input':[{'role':'user','content':[{'type':'input_file'}]}]}):
             with self.subTest(changed=changed), self.assertRaises(QuotaPriceError): quote(DOC,'text-a',changed)
         rate = model_rate(DOC, 'text-a')
         for changed in ({'input_tokens':None}, {'input_tokens_details':{}}, {'output_tokens': True},
