@@ -1,5 +1,9 @@
 # 更新记录
 
+## 0.28.2 — 2026-12-12
+
+- 修复「更新模型能力」因 Codex 官方目录新增非 API 思考模式（如 `gpt-6.3-astra` 的 `persistent`）导致同步失败返回 502：`parse_official()` 改为按 wire `EFFORTS` 过滤 Codex 专属编排/执行模式（同时保留合法标识符与去重校验），`validate_document()` 继续严格校验本地缓存仅含 wire 等级；手动和后台同步失败时补充安全日志摘要（仅记录异常类型，不泄露响应体或路径）。
+
 ## 0.28.1 — 2026-12-11
 
 - 修复开启额度后请求 `gpt-image-2.6`（含日期快照）返回 `422 quota_price_unavailable`（上游模型未配置可用美元费率）：在计价目录解析 `catalog_name` 中将 `gpt-image-2.6` 映射到官方 2.6 生图费率（优先 `gpt-image-2.6-sunburst`，回落 `gpt-image-2.6-flare`；官方目录如直接收录 `gpt-image-2.6` 则精确项优先），同时支持独立 `/v1/images/generations`、`/v1/images/edits`、`/v1/responses` 直连及 `image_generation` 工具计价，不改写实际发往上游的模型名。

@@ -9,7 +9,7 @@ from unittest.mock import patch
 import httpx
 
 from backend.model_catalog import (CATALOG_URL, DOCS_ROOT, CatalogSyncBusy, ModelCatalog, UnsupportedEffort,
-                                   parse_api_efforts, parse_official)
+                                   parse_api_efforts, parse_official, validate_document)
 from backend.test_access_api import AccessApiFixture, main
 
 
@@ -35,9 +35,35 @@ class CatalogUnitTests(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(parse_api_efforts(text))
 
     def test_codex_only_mode_is_not_a_wire_effort(self):
-        parsed = parse_official({"models": [{"slug": "test-model", "default_reasoning_level": "low",
-                                           "supported_reasoning_levels": [{"effort": "low"}, {"effort": "ultra"}]}]})
+        parsed = parse_official({"models": [
+            {"slug": "test-model", "default_reasoning_level": "low",
+             "supported_reasoning_levels": [{"effort": "low"}, {"effort": "ultra"},
+                                            {"effort": "persistent"}, {"effort": "future_mode"}]},
+            {"slug": "mode-default-model", "default_reasoning_level": "persistent",
+             "supported_reasoning_levels": [{"effort": "low"}, {"effort": "persistent"}]},
+        ]})
         self.assertEqual(parsed["test-model"]["codex_levels"], [{"effort": "low", "description": "low"}])
+        self.assertEqual(parsed["test-model"]["codex_default"], "low")
+        self.assertEqual(parsed["mode-default-model"]["codex_levels"], [{"effort": "low", "description": "low"}])
+        self.assertIsNone(parsed["mode-default-model"]["codex_default"])
+
+    def test_malformed_and_cached_non_wire_efforts_are_rejected(self):
+        for bad_levels in (
+            [{"effort": ""}],
+            [{"effort": "Persistent"}],
+            [{"effort": "bad effort"}],
+            [{"effort": 123}],
+            [{"effort": "persistent"}, {"effort": "persistent"}],
+        ):
+            with self.assertRaises(ValueError):
+                parse_official({"models": [{"slug": "test-model", "supported_reasoning_levels": bad_levels}]})
+        with self.assertRaises(ValueError):
+            validate_document({
+                "source": CATALOG_URL,
+                "synced_at": 1,
+                "models": {"test-model": {"codex_levels": [{"effort": "persistent", "description": "persistent"}],
+                                          "codex_default": None}},
+            })
 
     def test_corrupt_cache_uses_bundled_valid_snapshot(self):
         self.path.write_text("[]")

@@ -62,7 +62,7 @@ def parse_api_efforts(html: str) -> tuple[list[str], str | None] | None:
     return values, default[1] if default else None
 
 
-def parse_official(document: dict) -> dict:
+def parse_official(document: dict, *, allow_codex_modes: bool = True) -> dict:
     rows = document.get("models")
     if not isinstance(rows, list) or not 1 <= len(rows) <= 300:
         raise ValueError("invalid model catalog")
@@ -77,14 +77,16 @@ def parse_official(document: dict) -> dict:
         presets = []
         seen = set()
         for level in levels:
-            if not isinstance(level, dict) or level.get("effort") not in (*EFFORTS, "ultra"):
+            effort = level.get("effort") if isinstance(level, dict) else None
+            if not isinstance(effort, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", effort):
                 raise ValueError("unknown reasoning level")
-            effort = level["effort"]
+            if not allow_codex_modes and effort not in EFFORTS:
+                raise ValueError("unknown reasoning level")
             if effort in seen:
                 raise ValueError("duplicate reasoning level")
             seen.add(effort)
-            # Ultra is a Codex orchestration mode, not a wire reasoning.effort.
-            if effort != "ultra":
+            # Codex-only orchestration/execution modes (e.g. ultra, persistent) are not wire reasoning.effort values.
+            if effort in EFFORTS:
                 presets.append({"effort": effort, "description": effort})
         default = row.get("default_reasoning_level")
         if default is not None and default not in seen:
@@ -108,7 +110,8 @@ def validate_document(document: dict) -> dict:
         raise ValueError("invalid cached model")
     # Reuse the same strict structural validation for downloaded and cached metadata.
     parse_official({"models": [dict(slug=slug, supported_reasoning_levels=row["codex_levels"],
-                                    default_reasoning_level=row.get("codex_default")) for slug, row in models.items()]})
+                                    default_reasoning_level=row.get("codex_default")) for slug, row in models.items()]},
+                   allow_codex_modes=False)
     for slug, row in models.items():
         context = row.get("context_window")
         if context is not None and (type(context) is not int or not 1 <= context <= 10_000_000):
@@ -290,8 +293,8 @@ class ModelCatalog:
             except CatalogSyncBusy:
                 # A manual refresh owns the same lock; never queue duplicate downloads.
                 continue
-            except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError, TimeoutError):
-                logger.warning("model_catalog_sync_failed_using_last_valid_snapshot")
+            except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError, TimeoutError) as exc:
+                logger.warning("model_catalog_sync_failed_using_last_valid_snapshot error_type=%s", type(exc).__name__)
                 await asyncio.sleep(3600)
 
 

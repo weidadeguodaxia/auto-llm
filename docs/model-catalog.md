@@ -33,7 +33,7 @@ managed 模式的 `GET /v1/models` 同时返回 OpenAI 兼容的 `data` 和 Code
 - 自动和手动更新共用同一互斥锁，不排队重复下载；已有更新返回 HTTP 409。每次同步总超时 60 秒，单次 HTTP 请求超时仍为 20 秒。失败返回安全的 HTTP 502，保留上次成功的数据和时间。
 - `AUTO_LLM_MODEL_SYNC_ENABLED=false` 仅关闭后台自动更新，手动操作仍可用。更新不调用分类器或业务模型，不携带 API Key，不修改模型映射、授权或真实凭据。
 
-客户端目录只公布 Codex 等级与已知 API 等级的交集，不把 Codex 的 `ultra` 委派模式作为 API 思考等级。Codex 默认值与 API 文档默认值分别保留，不能互相代替。模型能力按映射的**真实上游名称**查找，仅精确匹配或明确日期快照继承，不通过客户端别名或模糊前缀猜测。未识别模型不编造可选等级。
+客户端目录只公布 Codex 等级与已知 API 等级的交集，过滤掉 Codex 专属编排/执行模式（如 `ultra`、`persistent` 等非 API 思考等级）。Codex 默认值与 API 文档默认值分别保留，不能互相代替。模型能力按映射的**真实上游名称**查找，仅精确匹配或明确日期快照继承，不通过客户端别名或模糊前缀猜测。未识别模型不编造可选等级。
 
 `data` 项提供 `supported_reasoning_levels`、`default_reasoning_level` 及可验证时的 `api_supported_reasoning_efforts`；顶层 `model_metadata` 提供来源、同步时间戳和更新周期。API 可以接受比 Codex 选择器更多的值，例如当前 Terra/Luna API 支持 `none`，但官方 Codex 目录未将其列为选择器选项。
 

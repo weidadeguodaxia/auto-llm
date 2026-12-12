@@ -1,11 +1,14 @@
 """Administrator-only refresh of public model capabilities; no model inference."""
 from __future__ import annotations
 
+import logging
 import os
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
 from backend.model_catalog import CATALOG_URL, SYNC_SECONDS, CatalogSyncBusy
+
+logger = logging.getLogger(__name__)
 
 
 def build_model_catalog_router(main):
@@ -34,8 +37,9 @@ def build_model_catalog_router(main):
             await main._model_catalog().sync()
         except CatalogSyncBusy:
             raise HTTPException(409, "模型能力正在更新，请稍后查看结果") from None
-        except Exception:
+        except Exception as exc:
             # Preserve the last valid snapshot; never reflect network bodies or paths.
+            logger.warning("model_catalog_manual_sync_failed error_type=%s", type(exc).__name__)
             raise HTTPException(502, "更新模型能力失败，已保留上次能力数据；请稍后重试") from None
         return status()
 

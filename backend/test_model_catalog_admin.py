@@ -113,8 +113,11 @@ class CatalogAdminTests(AccessApiFixture):
         before = json.dumps(self.catalog.document, sort_keys=True)
         for error in (TimeoutError("private-upstream-body"), OSError("private-upstream-body"),
                       ValueError("private-upstream-body")):
-            with patch.object(self.catalog, "sync", side_effect=error):
+            with patch.object(self.catalog, "sync", side_effect=error), \
+                    self.assertLogs("backend.model_catalog_api", level="WARNING") as logs:
                 response = await self.client.post("/api/model-catalog/sync", json={}, headers=self.write_headers)
             self.assertEqual(response.status_code, 502)
             self.assertNotIn("private-upstream-body", response.text)
+            self.assertIn(f"model_catalog_manual_sync_failed error_type={type(error).__name__}", "\n".join(logs.output))
+            self.assertNotIn("private-upstream-body", "\n".join(logs.output))
             self.assertEqual(json.dumps(self.catalog.document, sort_keys=True), before)
