@@ -71,6 +71,8 @@ REVIEWED_EXCLUDED_FIELDS: dict[str, str] = {
     "additional_speed_tiers": "OpenAI direct billing speed tiers",
     "multi_agent_version": "Internal Codex multi-agent orchestration selector",
     "multi_agent_reasoning_effort": "Internal Codex multi-agent orchestration effort",
+    "multi_agent_tools_in_code_mode": "Internal Codex code-mode multi-agent schema flag",
+    "code_mode_all_tools_schema": "Internal Codex code-mode schema flag",
     "guardian": "OpenAI guardian approval config",
     "node_repl_auto_review_required": "Internal Codex code-mode review flag",
     "node_repl_disabled": "Internal Codex code-mode flag",

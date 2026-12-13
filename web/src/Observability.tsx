@@ -7,7 +7,10 @@ const sourceNames: Record<string, string> = {
   long_context: "长上下文兜底",
 };
 const kindNames = { preview: "路由预览", business: "业务请求", connection_test: "连接检查" };
-const outcomeNames = { completed: "完成", failed: "失败", cancelled: "已取消", incomplete: "未完成" };
+const outcomeNames = {
+  completed: "完成", failed: "失败", cancelled: "已取消", incomplete: "未完成",
+  queued: "排队中", in_progress: "运行中",
+};
 const categoryNames: Record<string, string> = {
   "precise-edit": "精确修改", "bounded-execution": "明确执行", "full-development": "完整开发",
   "routine-troubleshooting": "常规排障", "architecture-security": "架构与安全", "uncertain-diagnosis": "疑难分析",

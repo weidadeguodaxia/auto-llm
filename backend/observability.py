@@ -20,7 +20,7 @@ import uuid
 
 
 KINDS = ("preview", "business", "connection_test")
-OUTCOMES = ("completed", "failed", "cancelled", "incomplete")
+OUTCOMES = ("completed", "failed", "cancelled", "incomplete", "queued", "in_progress")
 SOURCES = ("continuation", "direct", "jev", "fallback", "final_default", "long_context")
 TIERS = ("SIMPLE", "MEDIUM", "COMPLEX", "REASONING")
 ERROR_CODES = frozenset({

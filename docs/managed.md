@@ -117,19 +117,30 @@ npm run build --prefix web
 | `AUTO_LLM_UPSTREAM_TIMEOUT_SECONDS` | `120` | 非流式目录/业务请求总超时；流式仅限制打开请求至收到响应头，并独立限制每次下游发送。连接、写入及连接池等待也使用该值；大于 0 且不超过 600 秒 |
 | `AUTO_LLM_STREAM_IDLE_TIMEOUT_SECONDS` | `300` | 流式响应体读取空闲超时；每次等待下一块上游数据单独计时，收到数据（含心跳、SSE 分片）后重新计时；必须为有限正数，不限制整段流的总时长 |
 | `AUTO_LLM_STREAM_MAX_EVENT_BYTES` | `33554432`（32 MiB） | 单个 SSE 事件缓存上限，不限制整段流累计长度 |
+| `AUTO_LLM_BACKGROUND_RESPONSE_TTL_SECONDS` | `604800`（7 天） | 后台 Responses 任务归属保留时长，覆盖 24 小时持续推理及事后轮询/取消 |
 | `AUTO_LLM_SERVICE_ORIGINS` | 空 | 本服务其他 origin，以逗号分隔；禁止分类与业务连接指向自身 |
 
 地址只允许 HTTP(S) 主机或固定 `/v1` 前缀，不接受 URL 内的用户信息、查询参数、片段及异常路径。非回环地址必须 HTTPS；HTTP 仅允许 localhost/回环 IP，用于受控本地测试。请求当前 origin 自动禁止，其他别名必须显式配置；不通过 DNS 识别同源别名。
 
 成功响应的顶层 `model` 还原为客户端请求 ID；响应 ID、输出和 usage 等业务字段保留，不修改工具内部模型字段。上游错误使用固定安全说明，保留合适的状态码及验证后的 `Retry-After` / `X-Request-ID`，不回显原上游错误正文、Cookie、凭据或任意响应头。不跟随重定向，不因业务失败重新分类、换服务商或重放。
 
-仍拒绝 `background=true`、非 `null` 的 `previous_response_id` / `conversation` 和服务端有状态续接。自动优选支持携带完整无状态上下文的工具续轮：首轮按策略分类，上游完成响应后按工具 `call_id` 保存路由归属；后续 `function_call_output` / `custom_tool_call_output` 沿用同一模型和服务商，不再次分类。当前 Key 授权、候选范围、策略和连接均重新校验，归属不明、上下文变化或过期返回 409，授权撤销返回 403，不切换服务商。归属按虚拟 Key 与客户端 `session_id`（如有）隔离，只保留摘要及路由 ID，不存提示词、图片、工具参数或结果；managed 使用独立 SQLite WAL 库 `var/continuations.sqlite3`，默认闲置 6 小时过期，续轮成功解析时续期；不按数量淘汰未过期记录。完成响应先提交归属，再把成功终止事件交给客户端；提交失败返回安全错误 `continuation_storage`。未收到上游完成响应的中断、取消或失败不会提交新归属。重启后可以恢复已提交且未过期的归属，但正在传输的 HTTP 流仍会断开；首度从内存版升级无法恢复旧进程中尚未持久化的归属。
+仍拒绝非 `null` 的 `previous_response_id` / `conversation` 等服务端会话续接；**已支持 Responses 后台任务（`background: true`）与 GPT-6.3 Astra 持续推理**：
+
+- **创建后台任务**：`POST /v1/responses` 接受 `background: true`（流式或非流式）及 `background_options`（`completion_window`: `soonest` / `2h` / `8h`、`continuation_id`），以及持续推理字段 `reasoning.experimental.persistent`（如 `deadline: "24h"`）、`tools: [{"type": "clock"}]` 与 Codex 持续推理线协议 `reasoning.effort: "disabled"`。非流式创建支持返回 `queued` / `in_progress` 及终态；流式创建在转发 `response.created` 等首个携带 `response.id` 的事件前即持久化归属，支持 `keepalive` 心跳且客户端断连后上游任务继续运行。
+- **后台任务生命周期端点**：
+  - `GET /v1/responses/{response_id}`：轮询状态或携带 `stream=true`（及可选 `starting_after` 游标、`include`、`include_obfuscation`）续接 SSE 流；
+  - `POST /v1/responses/{response_id}/cancel`：取消进行中的后台任务；
+  - `DELETE /v1/responses/{response_id}`：删除上游响应并标记本地归属已删除；
+  - `GET /v1/responses/{response_id}/input_items`：查询输入项列表（支持 `after` / `before` / `include` / `limit` / `order`）。
+- **归属隔离与持久化**：后台任务归属持久化在 `var/continuations.sqlite3`（schema v2 `background_responses` 表，默认保留 7 天，不存提示词或明文密钥），按 `(virtual_key_id, key_digest, response_id)` 严格隔离；跨 Key 访问返回 404，原服务商撤权或停用返回 403，连接变化返回 409。首次观察到终态时幂等完成额度自动结算、使用统计回填（含小时聚合修正）与自动优选工具续轮归属提交，重复轮询不重复扣费。
+
+自动优选支持携带完整无状态上下文的工具续轮：首轮按策略分类，上游完成响应后按工具 `call_id` 保存路由归属；后续 `function_call_output` / `custom_tool_call_output` 沿用同一模型和服务商，不再次分类。当前 Key 授权、候选范围、策略和连接均重新校验，归属不明、上下文变化或过期返回 409，授权撤销返回 403，不切换服务商。归属按虚拟 Key 与客户端 `session_id`（如有）隔离，只保留摘要及路由 ID，不存提示词、图片、工具参数或结果；managed 使用独立 SQLite WAL 库 `var/continuations.sqlite3`，默认闲置 6 小时过期，续轮成功解析时续期；不按数量淘汰未过期记录。完成响应先提交归属，再把成功终止事件交给客户端；提交失败返回安全错误 `continuation_storage`。未收到上游完成响应的中断、取消或失败不会提交新归属。重启后可以恢复已提交且未过期的归属，但正在传输的 HTTP 流仍会断开；首度从内存版升级无法恢复旧进程中尚未持久化的归属。
 
 普通自动优选续聊需由客户端在 `input` 中发送相关的无状态对话上下文。分类器只接收当前 user 指令和最近完整的 user/assistant 文本（含 Codex 助手的 `output_text`），不发送 system、developer、tool 消息或图片。默认软预算为 **16,384 token**：本地按 Jev 估算最终序列化的任务、分类指令和等级职责，并留出封装余量。这不是上游精确计费数，也不是业务请求的长度上限。可通过 `AUTO_LLM_CLASSIFIER_CONTEXT_TOKENS` 调整，见[容量参数](capacity.md)。
 
 选路时优先保留当前指令和最近一条相关角色的文本，再往前补完整消息，并标记是否省略更早历史。如果连这个最小上下文都放不下，则跳过 Jev/Luna，优先选择本次策略和授权范围内客户端名称为 `sol` 的映射，否则选择策略的最终默认模型；两者都不在本次允许范围则返回 403，不任意改选。管理端运行记录的来源为「长上下文兜底」。无论哪条路径，业务 `input` 均原样转发；后续工具结果仍固定原模型和连接，新用户任务则重新判断。真正缺少历史的已识别续聊指令仍返回 409 `missing_context`。
 
-此能力不提供服务端对话存储。图片字段可透传，但不代表真实生图已验收。非流式 `queued` / `in_progress` 仍不支持；正常流式 `response.in_progress` 可以转发。HTTP 客户端断开会取消正在进行的分类或业务请求。
+此能力不提供服务端对话存储。图片字段可透传，但不代表真实生图已验收。HTTP 客户端断开会取消正在进行的同步分类/业务请求；对于已登记 `response_id` 的流式后台任务，客户端断开仅关闭代理流连接，不影响上游后台任务继续执行，客户端可随后通过 `GET /v1/responses/{response_id}` 轮询或 `stream=true&starting_after=...` 续接。
 
 自动优选先按策略选择映射，再按虚拟 Key 保存的服务商顺序选择首个可用连接。直接请求客户端模型名时也由服务端按同样顺序选择。只考虑该 Key 已授权、类型匹配、启用、配置了 Key 且白名单允许的服务商；客户端 `allowed_models` 使用客户端模型名缩小模型范围；旧映射 ID 仍兼容输入。历史带服务商前缀的模型 ID 及 `allowed_models` 项仅保留输入兼容，仍绑定原连接、不会回退为任意上游模型名，也不再出现在目录或新生成配置中。一个服务商不可用时，若其他已选服务商仍覆盖全部策略候选，则自动优选仍可用；任一候选无可用连接时拒绝自动请求。业务出站后不因错误切换服务商、重试或重放。
 

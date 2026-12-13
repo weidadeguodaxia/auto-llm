@@ -30,6 +30,10 @@ class CatalogUnitTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parsed, (["none", "low", "medium", "high", "xhigh", "max"], "medium"))
         self.assertEqual(parse_api_efforts("Reasoning.effort supports: low, medium and high."),
                          (["low", "medium", "high"], None))
+        self.assertEqual(
+            parse_api_efforts("For a fixed reasoning effort, choose low, medium, high, xhigh, or max."),
+            (["low", "medium", "high", "xhigh", "max"], None),
+        )
         for text in ("supports all levels", "reasoning.effort supports low and a future value.",
                      "reasoning.effort supports low, low, high."):
             self.assertIsNone(parse_api_efforts(text))
@@ -44,8 +48,34 @@ class CatalogUnitTests(unittest.IsolatedAsyncioTestCase):
         ]})
         self.assertEqual(parsed["test-model"]["codex_levels"], [{"effort": "low", "description": "low"}])
         self.assertEqual(parsed["test-model"]["codex_default"], "low")
+        self.assertTrue(parsed["test-model"]["supports_persistent_reasoning"])
         self.assertEqual(parsed["mode-default-model"]["codex_levels"], [{"effort": "low", "description": "low"}])
         self.assertIsNone(parsed["mode-default-model"]["codex_default"])
+        self.assertTrue(parsed["mode-default-model"]["supports_persistent_reasoning"])
+
+    def test_persistent_reasoning_catalog_and_effort_validation(self):
+        astra = self.catalog.lookup("gpt-6.3-astra")
+        self.assertIsNotNone(astra)
+        self.assertTrue(astra["supports_persistent_reasoning"])
+        self.assertEqual(astra["api_efforts"], ["low", "medium", "high", "xhigh", "max"])
+        self.assertTrue(self.catalog.supports_persistent_reasoning(["gpt-6.3-astra"]))
+        self.assertTrue(self.catalog.supports_persistent_reasoning(["gpt-6.3-astra-2026-12-10"]))
+        self.assertFalse(self.catalog.supports_persistent_reasoning(["gpt-6.3-astra", "gpt-6-luna"]))
+        # Codex persistent mode sends reasoning.effort="disabled"; Responses API sends experimental.persistent.
+        self.catalog.validate_effort({"reasoning": {"effort": "disabled"}}, ["gpt-6.3-astra"])
+        self.catalog.validate_effort(
+            {"reasoning": {"experimental": {"persistent": {"deadline": "24h"}}}},
+            ["gpt-6.3-astra"],
+        )
+        with self.assertRaises(UnsupportedEffort):
+            self.catalog.validate_effort({"reasoning": {"effort": "disabled"}}, ["gpt-6-luna"])
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException) as ctx:
+            self.catalog.validate_effort(
+                {"reasoning": {"effort": "high", "experimental": {"persistent": {"deadline": "24h"}}}},
+                ["gpt-6.3-astra"],
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
 
     def test_malformed_and_cached_non_wire_efforts_are_rejected(self):
         for bad_levels in (

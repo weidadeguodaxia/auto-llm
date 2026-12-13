@@ -17,7 +17,7 @@ managed 模式的 `GET /v1/models` 同时返回 OpenAI 兼容的 `data` 和 Code
 ## 官方来源与更新
 
 - Codex 等级及客户端默认值：[OpenAI Codex models.json](https://raw.githubusercontent.com/openai/codex/main/codex-rs/models-manager/models.json)。
-- API 接受值与 API 默认值：逐模型读取 `https://developers.openai.com/api/docs/models/{上游模型名}` 中明确列出的 `reasoning.effort supports ...`。无法完整识别时，不推断新值，保留此前已验证的 API 信息。
+- API 接受值与 API 默认值：逐模型读取 `https://developers.openai.com/api/docs/models/{上游模型名}` 中明确列出的固定思考等级说明（包括 `reasoning.effort supports ...` 与 `For a fixed reasoning effort, choose ...`）。无法完整识别时，不推断新值，保留此前已验证的 API 信息。
 - 发布随附 `backend/model-catalog.seed.json` 有效快照。managed 进程每 24 小时匿名同步公开资料，失败后保留内存/磁盘的上次有效数据，一小时后再尝试；启动时也可从有效磁盘缓存恢复。首次后台检查至少延迟 60 秒，不阻塞服务启动或目录请求。
 - 默认缓存位于配置目录旁的 `model-catalog.json`（当前为 `var/model-catalog.json`），原子写入，权限 0600。`AUTO_LLM_MODEL_CATALOG_FILE` 可指定缓存路径，`AUTO_LLM_MODEL_SYNC_ENABLED=false` 可关闭后台更新。未设置时默认开启。不会使用服务商、分类器或客户端 Key，也不会产生模型调用费用。
 - 单独下载检查：`.venv/bin/python -m backend.model_catalog --output /受保护目录/model-catalog.json`。此命令只更新指定文件；已经运行的服务在其自己的后台同步成功后更新内存，命令不会自动重启服务。
@@ -33,7 +33,7 @@ managed 模式的 `GET /v1/models` 同时返回 OpenAI 兼容的 `data` 和 Code
 - 自动和手动更新共用同一互斥锁，不排队重复下载；已有更新返回 HTTP 409。每次同步总超时 60 秒，单次 HTTP 请求超时仍为 20 秒。失败返回安全的 HTTP 502，保留上次成功的数据和时间。
 - `AUTO_LLM_MODEL_SYNC_ENABLED=false` 仅关闭后台自动更新，手动操作仍可用。更新不调用分类器或业务模型，不携带 API Key，不修改模型映射、授权或真实凭据。
 
-客户端目录只公布 Codex 等级与已知 API 等级的交集，过滤掉 Codex 专属编排/执行模式（如 `ultra`、`persistent` 等非 API 思考等级）。Codex 默认值与 API 文档默认值分别保留，不能互相代替。模型能力按映射的**真实上游名称**查找，仅精确匹配或明确日期快照继承，不通过客户端别名或模糊前缀猜测。未识别模型不编造可选等级。
+客户端目录公布 Codex 等级与已知 API 等级的交集，过滤掉 Codex 专属编排模式（如 `ultra` 等非 API 思考等级）；对官方目录明确声明持续推理（`persistent`）的模型（如 `gpt-6.3-astra` 及其日期快照），仅在对应目录项的全部目标上游均支持持续推理时在 Codex `models[]` 中公布 `persistent` 选项并在 `data[]` 标记 `supports_persistent_reasoning: true`（候选混含不支持模型的「自动优选」不会暴露该选项）。请求校验同时放行 Responses API 持续推理字段 `reasoning.experimental.persistent`（不可与固定 `reasoning.effort` 并用）以及 Codex 持续推理线协议值 `reasoning.effort: "disabled"`（仅限支持持续推理的目标模型）。Codex 默认值与 API 文档默认值分别保留，不能互相代替。模型能力按映射的**真实上游名称**查找，仅精确匹配或明确日期快照继承，不通过客户端别名或模糊前缀猜测。未识别模型不编造可选等级。
 
 `data` 项提供 `supported_reasoning_levels`、`default_reasoning_level` 及可验证时的 `api_supported_reasoning_efforts`；顶层 `model_metadata` 提供来源、同步时间戳和更新周期。API 可以接受比 Codex 选择器更多的值，例如当前 Terra/Luna API 支持 `none`，但官方 Codex 目录未将其列为选择器选项。
 

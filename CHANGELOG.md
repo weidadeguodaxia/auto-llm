@@ -1,5 +1,16 @@
 # 更新记录
 
+## 0.29.0 — 2026-12-13
+
+- 适配 GPT-6.3 Astra 持续推理（Persistent Reasoning）：
+  - 在 `backend/model-catalog.seed.json` 收录 `gpt-6.3-astra`（含 `supports_persistent_reasoning: true` 与官方固定思考等级），扩展 `parse_api_efforts()` 解析新版文档句式，并评审归类 Codex 官方目录新增的 `code_mode_all_tools_schema`、`multi_agent_tools_in_code_mode` 字段。
+  - `/v1/models` 仅在目标上游全部支持持续推理时向 Codex 公布 `persistent` 思考选项并在 `data[]` 标记 `supports_persistent_reasoning: true`（候选混含不支持模型的「自动优选」不暴露）；请求校验同时放行 Responses API 的 `reasoning.experimental.persistent`（禁止与固定 `reasoning.effort` 同时设置）以及 Codex 持续推理线协议值 `reasoning.effort: "disabled"`，并在自动优选上下文中放行尾部 `configuration_update` 项。
+  - 将 `gpt-6.3-astra` 加入官方视觉/文档输入白名单，并在 `web_search` 计价校验中放行持续推理与 `clock` 工具输出项（`reasoning_deadline`、`current_time_reminder`、`clock_call`、`clock_call_output`）。
+- 支持 Responses 后台任务（`background: true`）完整生命周期：
+  - `POST /v1/responses` 支持流式与非流式 `background: true` 及 `background_options`（支持 `soonest` / `2h` 7 折 / `8h` 6 折完成窗口校验与计价），支持 `queued` / `in_progress` 受理态、SSE `keepalive` 心跳及流式首包即持久化归属。
+  - 新增 `GET /v1/responses/{response_id}`（支持轮询、流式续接 `stream=true&starting_after=N`、`include` 与 `include_obfuscation`）、`POST /v1/responses/{response_id}/cancel`、`DELETE /v1/responses/{response_id}` 及 `GET /v1/responses/{response_id}/input_items`。
+  - `continuations` SQLite 数据库向前迁移至 schema v2（新增 `background_responses` 表，默认保留 7 天，可由 `AUTO_LLM_BACKGROUND_RESPONSE_TTL_SECONDS` 配置），按虚拟 Key 严格隔离归属、重启后可恢复，并在首次观察到终态时幂等自动完成额度结算、使用统计回填（同步修正小时聚合）及自动优选工具续轮提交；前端使用统计与运行观测支持展示「排队中 / 运行中」状态。
+
 ## 0.28.3 — 2026-12-12
 
 - 修复开启额度后 `/v1/responses` 请求携带图片输入（`input_image` / `image_url` / `computer_screenshot`）在非内置视觉白名单模型（如 Claude、新型号）或使用手动约定价/参考价模型上返回 `422 quota_price_unavailable`（此模型没有可核实的图片输入费率）：凡已有可用文本费率的非独立生图模型均默认沿用其现有文本 Token 费率合并结算图片输入（`input_tokens_details.image_tokens` 不重复计费，用量矛盾及非 Gemini 图像输出仍进入待核对）；文档输入（`input_file`）与音视频输入拦截规则保持不变。

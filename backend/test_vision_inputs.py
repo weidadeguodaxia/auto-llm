@@ -73,3 +73,11 @@ class VisionQuotaTests(unittest.TestCase):
         with self.assertRaisesRegex(QuotaPriceError,'美元费率'):
             quote({},'upstream-unpriced',{'input':[{'type':'input_image'}]})
         self.assertFalse(media_types([{'type':'function_call_output','output':'{"type":"input_audio"}'}]))
+
+    def test_gpt_6_3_astra_is_verified_vision_model(self):
+        from backend.vision_inputs import uses_vision_input_rate
+        self.assertTrue(uses_vision_input_rate('gpt-6.3-astra'))
+        self.assertTrue(uses_vision_input_rate('gpt-6.3-astra-2026-12-10'))
+        doc = {**self.doc, 'models': {**self.doc['models'], 'gpt-6.3-astra': {'input': 8, 'cached_input': 0.4, 'cache_write': None, 'output': 40}}}
+        rate = quote(doc, 'gpt-6.3-astra', {'input': [{'role': 'user', 'content': [{'type': 'input_file'}]}]})
+        self.assertTrue(rate['vision_input'])

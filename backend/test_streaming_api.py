@@ -600,9 +600,8 @@ class StreamingApiTests(AccessApiFixture):
         self.assertEqual(len(self.calls), 1)
         self.classify.assert_not_awaited()
 
-    async def test_stream_still_rejects_background_and_stateful_continuations(self):
-        for extra in ({"previous_response_id": "resp_other_user"}, {"conversation": "conv_other_user"},
-                      {"background": True}):
+    async def test_stream_still_rejects_stateful_continuations(self):
+        for extra in ({"previous_response_id": "resp_other_user"}, {"conversation": "conv_other_user"}):
             with self.subTest(extra=extra):
                 exchange = self.exchange({"model": "alpha--sol-a", "input": "example", "stream": True, **extra})
                 await exchange.finish()

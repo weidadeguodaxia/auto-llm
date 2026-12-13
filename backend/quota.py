@@ -317,6 +317,19 @@ class QuotaStore:
         with self._transaction(write=True) as db:
             self._finish(db, self._request(db, request_id), _amount(amount_usd), 'inflight')
 
+    def settle_background(self, request_id, amount_usd):
+        """Idempotently settle a background request from inflight or pending."""
+        amount = _amount(amount_usd)
+        with self._transaction(write=True) as db:
+            row = self._request(db, request_id)
+            if row['state'] == 'settled':
+                return False
+            previous = row['state']
+            changed = self._finish(db, row, amount, previous)
+            if changed and previous == 'pending':
+                _audit(db, row['key_id'], 'settle_background', request_id=request_id, amount_usd=amount)
+            return changed
+
     def reconcile(self, request_id, amount_usd, reason, actor, *, key_id=None):
         _text(reason, 'reason')
         _text(actor, 'actor')

@@ -455,12 +455,22 @@ class MigrationTests(unittest.TestCase):
         result = asyncio.run(routes.aresolve("scope", binding.task, [
             {"type": "function_call_output", "call_id": "call", "output": "synthetic"}]))
         self.assertEqual(result, binding)
-        self.assertEqual([r[3] for r in self.rows(db)], [1])
+        self.assertEqual([r[3] for r in self.rows(db)], [1, 0])
         routes.close()
         reopened = PersistentContinuationRoutes(self.paths["continuations"], clock=lambda: 1001)
         self.addCleanup(reopened.close)
         self.assertEqual(asyncio.run(reopened.aresolve("scope", binding.task, [
             {"type": "function_call_output", "call_id": "call", "output": "synthetic"}])), binding)
+        from backend.route_continuations import BackgroundResponseRecord
+        saved = asyncio.run(reopened.asave_background(BackgroundResponseRecord(
+            key_id="k1", response_id="resp_bg_1", key_digest=digest("k1"),
+            provider_id="p1", connection_hash=digest("c1"),
+            public_model="gpt-6.3-astra", upstream_model="gpt-6.3-astra",
+        )))
+        self.assertEqual(saved.response_id, "resp_bg_1")
+        loaded = asyncio.run(reopened.aget_background("k1", digest("k1"), "resp_bg_1"))
+        self.assertIsNotNone(loaded)
+        self.assertEqual(loaded.public_model, "gpt-6.3-astra")
 
     def test_concurrent_upgraders_apply_each_step_once(self):
         self.legacy("config")

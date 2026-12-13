@@ -39,7 +39,8 @@ def charge(price, response, seen):
         if kind == 'web_search_call':
             seen = True
         elif kind not in ('message', 'reasoning', 'function_call', 'custom_tool_call', 'compaction',
-                          'tool_search_call', 'tool_search_output'):
+                          'tool_search_call', 'tool_search_output',
+                          'reasoning_deadline', 'current_time_reminder', 'clock_call', 'clock_call_output'):
             _reject('搜索响应包含其他未核价的输出类型')
     families = response.get('tool_usage', {})
     if not isinstance(families, dict) or not _empty_tools({k:v for k,v in families.items() if k != 'web_search'}):

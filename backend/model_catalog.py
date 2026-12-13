@@ -42,6 +42,9 @@ CODEX_EXPERIMENTAL_TOOLS = (
     "send_user_message_async",
     "send_message_to_user_async",
 )
+PERSISTENT_EFFORT = "persistent"
+PERSISTENT_WIRE_EFFORT = "disabled"
+PERSISTENT_LEVEL_ENTRY = {"effort": PERSISTENT_EFFORT, "description": "Keep working on long-running tasks"}
 MAX_BYTES = 4 * 1024 * 1024
 SYNC_SECONDS = 24 * 60 * 60
 SYNC_TIMEOUT_SECONDS = 60
@@ -50,12 +53,13 @@ logger = logging.getLogger(__name__)
 
 def parse_api_efforts(html: str) -> tuple[list[str], str | None] | None:
     text = re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", " ", html)))
-    match = re.search(r"reasoning\.effort supports\s*:?\s+([^.;]{1,300})[.;]", text, re.I)
+    match = (re.search(r"reasoning\.effort supports\s*:?\s+([^.;]{1,300})[.;]", text, re.I)
+             or re.search(r"for a fixed reasoning effort\s*,?\s*choose\s+([^.;]{1,300})[.;]", text, re.I))
     if not match:
         return None
     values = re.findall(r"\b(?:none|minimal|low|medium|high|xhigh|max)\b", match[1])
     # Do not interpret a changed/unrecognized sentence as a complete capability list.
-    rest = re.sub(r"\b(?:none|minimal|low|medium|high|xhigh|max|and|default)\b|[\s,()]", "", match[1])
+    rest = re.sub(r"\b(?:none|minimal|low|medium|high|xhigh|max|and|or|default)\b|[\s,()]", "", match[1])
     if rest or not values or len(set(values)) != len(values):
         return None
     default = re.search(r"\b(none|minimal|low|medium|high|xhigh|max)\s*\(default\)", match[1])
@@ -92,6 +96,8 @@ def parse_official(document: dict, *, allow_codex_modes: bool = True) -> dict:
         if default is not None and default not in seen:
             raise ValueError("invalid default effort")
         result[slug] = {"codex_levels": presets, "codex_default": default if default in EFFORTS else None}
+        if PERSISTENT_EFFORT in seen:
+            result[slug]["supports_persistent_reasoning"] = True
         context = row.get("context_window")
         if type(context) is int and 1 <= context <= 10_000_000:
             result[slug]["context_window"] = context
@@ -124,6 +130,8 @@ def validate_document(document: dict) -> dict:
             raise ValueError("invalid API default")
         if row.get("api_source") not in (None, DOCS_ROOT + slug):
             raise ValueError("invalid API source")
+        if "supports_persistent_reasoning" in row and type(row["supports_persistent_reasoning"]) is not bool:
+            raise ValueError("invalid persistent reasoning metadata")
     return document
 
 
@@ -164,12 +172,28 @@ class ModelCatalog:
             return None
         return [effort for effort in EFFORTS if all(effort in row["api_efforts"] for row in rows)]
 
+    def supports_persistent_reasoning(self, upstreams: list[str]) -> bool:
+        rows = [self.lookup(name) for name in upstreams]
+        return bool(rows) and all(row is not None and row.get("supports_persistent_reasoning") is True for row in rows)
+
     def validate_effort(self, body: dict, upstreams: list[str]) -> None:
         reasoning = body.get("reasoning")
-        if not isinstance(reasoning, dict) or reasoning.get("effort") is None:
+        if not isinstance(reasoning, dict):
+            return
+        experimental = reasoning.get("experimental")
+        has_persistent = isinstance(experimental, dict) and experimental.get("persistent") is not None
+        effort = reasoning.get("effort")
+        if has_persistent and effort is not None:
+            raise HTTPException(400, {"error": {
+                "type": "invalid_request_error", "code": "invalid_value", "param": "reasoning",
+                "message": "固定思考等级 reasoning.effort 与持续推理 reasoning.experimental.persistent 不能同时设置",
+            }})
+        if effort is None:
+            return
+        if effort == PERSISTENT_WIRE_EFFORT and self.supports_persistent_reasoning(upstreams):
             return
         supported = self.common_api_efforts(upstreams)
-        if supported is not None and reasoning["effort"] not in supported:
+        if supported is not None and effort not in supported:
             raise UnsupportedEffort(supported)
 
     def reasoning_metadata(self, upstreams: list[str]) -> dict:
@@ -202,8 +226,16 @@ class ModelCatalog:
                              if automatic_upstreams is not None else [t.model.upstream for t in by_mapping.values()])
                 efforts = self.common_api_efforts(upstreams)
                 metadata = self.reasoning_metadata(upstreams)
+            persistent = not group and self.supports_persistent_reasoning(upstreams)
+            if persistent:
+                metadata = {
+                    **metadata,
+                    "supported_reasoning_levels": [*metadata["supported_reasoning_levels"], dict(PERSISTENT_LEVEL_ENTRY)],
+                }
             entry.update(metadata)
             entry["api_supported_reasoning_efforts"] = efforts
+            if persistent:
+                entry["supports_persistent_reasoning"] = True
             rows = [self.lookup(name) for name in upstreams]
             contexts = [row.get("context_window", 128000) if row else 128000 for row in rows]
             models.append({

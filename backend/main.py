@@ -2,9 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import asdict, replace
+from decimal import Decimal
 import json
+import logging
 import math
 import os
+import re
 import time
 from contextlib import asynccontextmanager
 from functools import lru_cache
@@ -15,7 +19,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import anyio
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -41,11 +45,18 @@ from backend.access_runtime import AUTOMATIC_MODEL, catalog as virtual_catalog
 from backend.access_runtime import effort_default, effort_families, effort_groups, mapping_target, mapping_upstream, model_id, permitted_targets, public_model_id, resolve_direct_target, validate_references
 from backend.effort_variants import WIRE_EFFORTS, WireEffort, valid_upstream_efforts
 from backend.gemini_efforts import is_gemini_model
-from backend.usage import UsageStore, UsageMiddleware, clean
+from backend.usage import UsageStore, UsageMiddleware, clean, count as usage_count
 from backend.quota import QuotaStore
-from backend.quota_runtime import RequestQuota
+from backend.quota_runtime import RequestQuota, _write as _quota_write, codex_headers
+from backend import quota_pricing
+from backend.pricing import estimate as estimate_usage_cost
 from backend.model_catalog import ModelCatalog, UnsupportedEffort
-from backend.route_continuations import PersistentContinuationRoutes, ContinuationRoutes, RouteBinding, RouteCapture, digest, turn_context, connection_digest
+from backend.route_continuations import (
+    BackgroundCapture, BackgroundResponseRecord, ContinuationRoutes,
+    PersistentContinuationRoutes, RouteBinding, RouteCapture,
+    connection_digest, decode_quota_rate, digest, encode_quota_rate,
+    turn_context, valid_response_id,
+)
 
 JEV_SETTINGS = load_settings()
 LUNA_CLASSIFIER = LunaClassifier(load_luna_settings())
@@ -318,7 +329,10 @@ async def lifespan(app: FastAPI):
         if SECURITY.settings.mode == "managed" and SECURITY.configured:
             continuation_path = os.environ.get("AUTO_LLM_CONTINUATIONS_DB") or _access_store_path().parent / "continuations.sqlite3"
             owned_continuations = await anyio.to_thread.run_sync(lambda: PersistentContinuationRoutes(
-                continuation_path, ttl=integer_setting("AUTO_LLM_CONTINUATION_TTL_SECONDS", 21600)))
+                continuation_path,
+                ttl=integer_setting("AUTO_LLM_CONTINUATION_TTL_SECONDS", 21600),
+                background_ttl=integer_setting("AUTO_LLM_BACKGROUND_RESPONSE_TTL_SECONDS", 604800),
+            ))
             CONTINUATIONS = owned_continuations
             owned_usage = await anyio.to_thread.run_sync(_usage_store)
             # Single-worker lifespan barrier: no new admission can race recovery.
@@ -504,6 +518,9 @@ class ManagedStreamingResponse(StreamingResponse):
                         task.cancel()
                 await asyncio.gather(body, disconnected, return_exceptions=True)
                 await self.aclose()
+                bg_capture = getattr(self.upstream._decoder, "background_capture", None)
+                if outcome == "cancelled" and bg_capture is not None and bg_capture.registered:
+                    outcome, error_code = "in_progress", None
                 if self.observation is not None:
                     self.observation.finish(outcome, http_status=self.status_code, error_code=error_code)
                 capture = scope.get("state", {}).get("usage_capture")
@@ -1228,6 +1245,8 @@ async def create_response(payload: ResponsesRequest, request: Request):
             observation.failed(error)
             raise
     SECURITY.proxy_context(request)
+    if (payload.model_extra or {}).get("background"):
+        raise HTTPException(501, "Demo 暂不支持后台 Responses；请使用 background=false")
     if payload.stream:
         raise HTTPException(501, "Demo 暂不支持流式 Responses；请使用 stream=false")
     text = payload.input if isinstance(payload.input, str) else extract_latest_user_text(payload.input)
@@ -1242,6 +1261,293 @@ async def create_response(payload: ResponsesRequest, request: Request):
                                  "text": f"[业务响应模拟] 请求选中 {route['selected_model']} → {route['upstream_model']}，来源：{route['source_label']}。未调用业务上游；分类 API 是否已调用：{'是' if route['external_classifier_called'] else '否'}。"}]}],
         "metadata": {"demo": "true", "policy": route["policy"], "route_source": route["source"], "selected_model": route["selected_model"]},
     }
+
+
+_VALID_INCLUDE_ITEM = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+_VALID_CURSOR = re.compile(r"^[A-Za-z0-9_-]{1,256}$")
+
+
+def _validate_background_options(extra: dict[str, Any], *, background: bool, stream: bool) -> None:
+    if "background_options" not in extra or extra["background_options"] is None:
+        return
+    options = extra["background_options"]
+    if not isinstance(options, dict):
+        raise HTTPException(422, "background_options 必须为对象")
+    window = options.get("completion_window")
+    if window is not None:
+        if not isinstance(window, str) or window not in ("soonest", "2h", "8h"):
+            raise HTTPException(422, "background_options.completion_window 仅支持 soonest、2h 或 8h")
+        if window in ("2h", "8h"):
+            if not background:
+                raise HTTPException(422, "仅后台 Responses 支持 completion_window 折扣窗口")
+            if stream:
+                raise HTTPException(422, "后台折扣完成窗口不支持流式响应")
+    continuation_id = options.get("continuation_id")
+    if continuation_id is not None:
+        if (not isinstance(continuation_id, str) or not 1 <= len(continuation_id) <= 256
+                or not continuation_id.isprintable()):
+            raise HTTPException(422, "background_options.continuation_id 必须为有效字符串")
+
+
+def _extract_include_params(request: Request) -> list[tuple[str, str]]:
+    params: list[tuple[str, str]] = []
+    values = [v for k, v in request.query_params.multi_items() if k in ("include", "include[]")]
+    if len(values) > 32:
+        raise HTTPException(422, "include 参数数量超过上限")
+    for item in values:
+        if not _VALID_INCLUDE_ITEM.fullmatch(item):
+            raise HTTPException(422, "include 参数格式无效")
+        params.append(("include[]", item))
+    return params
+
+
+async def _resolve_background_access(request: Request, response_id: str):
+    if SECURITY.settings.mode != "managed":
+        raise HTTPException(501, "Demo 暂不支持后台 Responses 接口")
+    _, _, snapshot, key = _virtual_context(request)
+    if not valid_response_id(response_id):
+        raise HTTPException(404, {"code": "not_found", "message": "未找到对应的后台响应，或已过期"})
+    record = await CONTINUATIONS.aget_background(key["id"], key["key_digest"], response_id)
+    if record is None:
+        raise HTTPException(404, {"code": "not_found", "message": "未找到对应的后台响应，或已过期"})
+    provider = next((p for p in snapshot["providers"]
+                     if p["id"] == record.provider_id and p["enabled"] and p["id"] in key["provider_ids"]), None)
+    if provider is None:
+        raise HTTPException(403, "后台响应原服务商已不在当前授权范围内")
+    if connection_digest(provider) != record.connection_hash:
+        raise HTTPException(409, "后台响应原服务商连接已变化，无法继续访问")
+    proxy = PROXY.for_provider(provider["base_url"], prohibited_origins=(_request_origin(request),))
+    base_url = proxy.base_url("provider")
+    return record, provider, proxy, base_url, key
+
+
+async def _background_quota_headers(key_id: str) -> dict[str, str]:
+    try:
+        usage = _usage_store()
+        if quota_pricing.enabled(usage.path) is not True:
+            return {}
+        status = await anyio.to_thread.run_sync(_quota_store().status, key_id)
+        return codex_headers(status["windows"])
+    except Exception:
+        return {}
+
+
+async def _finalize_background_terminal(record: BackgroundResponseRecord, raw_response: dict[str, Any],
+                                        saw_search: bool = False) -> None:
+    if record.settled:
+        return
+    effective_search = record.saw_search or saw_search
+    status = raw_response.get("status", "failed")
+    if record.quota_request_id and record.quota_rate:
+        if status in ("failed", "cancelled") or raw_response.get("error") is not None:
+            amount: Decimal | None = Decimal(0)
+        else:
+            try:
+                amount = quota_pricing.charge(decode_quota_rate(record.quota_rate), raw_response,
+                                              saw_search=effective_search)
+            except quota_pricing.QuotaPriceError:
+                amount = None
+        if amount is not None:
+            def settle():
+                try:
+                    _quota_store().settle_background(record.quota_request_id, amount)
+                except Exception:
+                    raise ProxyError(503, "quota_unavailable") from None
+            await _quota_write(settle)
+    if record.usage_request_id:
+        try:
+            updates: dict[str, Any] = {"outcome": status}
+            if raw_response.get("error") is not None:
+                updates["error_summary"] = "上游后台响应返回错误（upstream_error）；敏感原文未保存"
+            elif status != "completed":
+                updates["error_summary"] = f"响应未完成（{status}）"
+            else:
+                updates["error_summary"] = None
+            usage = raw_response.get("usage")
+            meta = json.loads(record.usage_meta) if record.usage_meta else {}
+            cost_supported = bool(meta.get("cost_supported", True))
+            if raw_response.get("service_tier", "default") not in ("default", "standard", "auto"):
+                cost_supported = False
+            if isinstance(usage, dict):
+                inp = usage.get("input_tokens", usage.get("prompt_tokens"))
+                out = usage.get("output_tokens", usage.get("completion_tokens"))
+                details = usage.get("input_tokens_details", usage.get("prompt_tokens_details")) or {}
+                out_details = usage.get("output_tokens_details", usage.get("completion_tokens_details")) or {}
+                if isinstance(details, dict) and isinstance(out_details, dict):
+                    updates.update(
+                        input_tokens=usage_count(inp),
+                        output_tokens=usage_count(out),
+                        cached_tokens=usage_count(details.get("cached_tokens")),
+                        reasoning_tokens=usage_count(out_details.get("reasoning_tokens")),
+                        cache_write_tokens=usage_count(details.get("cache_write_tokens",
+                                                                   usage.get("cache_creation_input_tokens"))),
+                    )
+                    if any(details.get(name) or out_details.get(name)
+                           for name in ("audio_tokens", "image_tokens", "video_tokens")):
+                        cost_supported = False
+            pinned_rate = decode_quota_rate(meta.get("pinned_rate"))
+            if pinned_rate is not None:
+                try:
+                    updates["cost_usd"] = float(quota_pricing.charge(pinned_rate, raw_response,
+                                                                     saw_search=effective_search))
+                    updates["price_version"] = meta.get("price_version")
+                    if "web_search" in pinned_rate:
+                        updates["cost_note"] = "按模型 Token 和实际计费搜索次数估算（USD），非上游账单"
+                    elif pinned_rate.get("gemini_media") or pinned_rate.get("image_tool", {}).get("gemini_media"):
+                        updates["cost_note"] = "Gemini 图文按模型文本 Token 费率估算（USD），非上游账单"
+                    elif pinned_rate.get("vision_input"):
+                        updates["cost_note"] = "按模型总输入（含图文）、缓存和输出 Token 估算（USD），非上游账单"
+                    elif pinned_rate.get("background_discount"):
+                        updates["cost_note"] = "按后台完成窗口折扣及官方 Token 价格估算（USD），非上游账单"
+                    else:
+                        updates["cost_note"] = ("按实际服务等级及官方 Token 价格估算（USD），非上游账单"
+                                                if "fast" in pinned_rate
+                                                else "按官方图像及适用的文本 Token 价格估算（USD），非上游账单")
+                except quota_pricing.QuotaPriceError:
+                    pass
+            else:
+                def backfill_estimate():
+                    store = _usage_store()
+                    snapshot = store.prices()
+                    row_fields = {
+                        "upstream_model": meta.get("upstream_model") or record.upstream_model,
+                        "input_tokens": updates.get("input_tokens"),
+                        "output_tokens": updates.get("output_tokens"),
+                        "cached_tokens": updates.get("cached_tokens"),
+                        "cache_write_tokens": updates.get("cache_write_tokens"),
+                        "cost_usd": None,
+                        "price_version": None,
+                        "cost_note": None,
+                    }
+                    estimate_usage_cost(row_fields, snapshot, cost_supported)
+                    updates["cost_usd"] = row_fields["cost_usd"]
+                    updates["price_version"] = row_fields["price_version"]
+                    updates["cost_note"] = row_fields["cost_note"]
+                    store.update_background(record.usage_request_id, updates)
+                await anyio.to_thread.run_sync(backfill_estimate)
+                updates = {}
+            if updates:
+                await anyio.to_thread.run_sync(_usage_store().update_background, record.usage_request_id, updates)
+        except Exception:
+            logging.getLogger(__name__).warning("background_usage_update_failed")
+    if record.route_scope and record.route_binding and status == "completed":
+        rc = RouteCapture(CONTINUATIONS, record.route_scope, RouteBinding(**json.loads(record.route_binding)))
+        rc.event(raw_response)
+        with anyio.CancelScope(shield=True):
+            await rc.commit()
+    with anyio.CancelScope(shield=True):
+        await CONTINUATIONS.amark_background_settled(record.key_id, record.response_id)
+
+
+@app.get("/v1/responses/{response_id}")
+async def retrieve_response(
+    response_id: str,
+    request: Request,
+    stream: bool = False,
+    starting_after: int | None = None,
+    include_obfuscation: bool | None = None,
+):
+    if starting_after is not None:
+        if not stream:
+            raise HTTPException(422, "starting_after 仅在 stream=true 时可用")
+        if starting_after < 0 or starting_after > 10**12:
+            raise HTTPException(422, "starting_after 必须为非负整数")
+    params = _extract_include_params(request)
+    if include_obfuscation is not None:
+        params.append(("include_obfuscation", "true" if include_obfuscation else "false"))
+    if stream:
+        params.append(("stream", "true"))
+        if starting_after is not None:
+            params.append(("starting_after", str(starting_after)))
+
+    async def execute():
+        record, provider, proxy, base_url, key = await _resolve_background_access(request, response_id)
+        if stream:
+            upstream = await proxy.open_retrieve_stream(
+                base_url, provider["api_key"], response_id, record.public_model, params=params or None,
+            )
+            upstream._decoder.background_finalizer = (
+                lambda raw, saw: _finalize_background_terminal(record, raw, saw)
+            )
+            upstream._decoder.codex_images = (
+                "codex" in request.headers.get("originator", "").lower()
+                or "codex" in request.headers.get("user-agent", "").lower()
+                or request.headers.get("x-autollm-image-delivery") == "1"
+            )
+            return ManagedStreamingResponse(upstream)
+        result = await proxy.retrieve_response(
+            base_url, provider["api_key"], response_id, record.public_model,
+            params=params or None,
+            on_terminal=lambda raw: _finalize_background_terminal(record, raw, False),
+        )
+        q_headers = await _background_quota_headers(key["id"])
+        return JSONResponse(status_code=result.status_code, content=result.body,
+                            headers={**result.headers, **q_headers, "Cache-Control": "no-store"})
+
+    return await _run_connected(execute(), request)
+
+
+@app.post("/v1/responses/{response_id}/cancel")
+async def cancel_response(response_id: str, request: Request):
+    async def execute():
+        record, provider, proxy, base_url, key = await _resolve_background_access(request, response_id)
+        result = await proxy.cancel_response(
+            base_url, provider["api_key"], response_id, record.public_model,
+            on_terminal=lambda raw: _finalize_background_terminal(record, raw, False),
+        )
+        q_headers = await _background_quota_headers(key["id"])
+        return JSONResponse(status_code=result.status_code, content=result.body,
+                            headers={**result.headers, **q_headers, "Cache-Control": "no-store"})
+
+    return await _run_connected(execute(), request)
+
+
+@app.delete("/v1/responses/{response_id}")
+async def delete_response(response_id: str, request: Request):
+    async def execute():
+        record, provider, proxy, base_url, _ = await _resolve_background_access(request, response_id)
+        result = await proxy.delete_response(base_url, provider["api_key"], response_id)
+        if result.body.get("deleted") is True:
+            with anyio.CancelScope(shield=True):
+                await CONTINUATIONS.amark_background_deleted(record.key_id, record.response_id)
+        return JSONResponse(status_code=result.status_code, content=result.body,
+                            headers={**result.headers, "Cache-Control": "no-store"})
+
+    return await _run_connected(execute(), request)
+
+
+@app.get("/v1/responses/{response_id}/input_items")
+async def list_response_input_items(
+    response_id: str,
+    request: Request,
+    after: str | None = None,
+    before: str | None = None,
+    limit: int | None = None,
+    order: Literal["asc", "desc"] | None = None,
+):
+    params = _extract_include_params(request)
+    if after is not None:
+        if not _VALID_CURSOR.fullmatch(after):
+            raise HTTPException(422, "after 参数格式无效")
+        params.append(("after", after))
+    if before is not None:
+        if not _VALID_CURSOR.fullmatch(before):
+            raise HTTPException(422, "before 参数格式无效")
+        params.append(("before", before))
+    if limit is not None:
+        if not 1 <= limit <= 100:
+            raise HTTPException(422, "limit 必须在 1 到 100 之间")
+        params.append(("limit", str(limit)))
+    if order is not None:
+        params.append(("order", order))
+
+    async def execute():
+        _, provider, proxy, base_url, _ = await _resolve_background_access(request, response_id)
+        result = await proxy.list_input_items(base_url, provider["api_key"], response_id, params=params or None)
+        return JSONResponse(status_code=result.status_code, content=result.body,
+                            headers={**result.headers, "Cache-Control": "no-store"})
+
+    return await _run_connected(execute(), request)
 
 
 def _request_origin(request: Request) -> str:
@@ -1312,7 +1618,7 @@ def _managed_task(payload: ResponsesRequest, rubric: Rubric) -> str | None:
         last_user = next((index for index in range(len(payload.input) - 1, -1, -1)
                           if payload.input[index].get("role") == "user"), -1)
         if any(item.get("role") in ("assistant", "tool")
-               or item.get("type") not in (None, "message")
+               or item.get("type") not in (None, "message", "configuration_update")
                for item in payload.input[last_user + 1:]):
             raise HTTPException(409, "自动优选未找到可关联的工具结果；请提供完整上下文或重新开始任务")
         text = extract_latest_user_text(payload.input)
@@ -1462,8 +1768,8 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
         raise HTTPException(501, "尚未支持按 Last-Event-ID 重连或重放流事件")
     if "background" in extra and type(extra["background"]) is not bool:
         raise HTTPException(422, "background 必须为布尔值")
-    if extra.get("background"):
-        raise HTTPException(501, "后台 Responses 尚未支持")
+    background = bool(extra.get("background"))
+    _validate_background_options(extra, background=background, stream=payload.stream)
     if set(extra) & {"decision_mode", "skip_rules", "previous_task", "jev_failed", "fallback_failed", "fallback_invalid"}:
         raise HTTPException(422, "业务接口不接受演示分类参数")
 
@@ -1592,26 +1898,68 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
         except Exception:
             # A statistics failure may not block the business request or bypass the quota ledger.
             capture.cost_supported = False
+    def _background_template() -> BackgroundResponseRecord:
+        usage_meta = None
+        if capture is not None:
+            usage_meta = json.dumps({
+                "cost_supported": capture.cost_supported,
+                "pinned_rate": encode_quota_rate(capture.pinned_rate),
+                "price_version": capture.fields.get("price_version"),
+                "upstream_model": clean(body["model"]),
+                "request_type": capture.fields.get("request_type"),
+            }, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        return BackgroundResponseRecord(
+            key_id=key["id"],
+            response_id="",
+            key_digest=key["key_digest"],
+            provider_id=provider["id"],
+            connection_hash=connection_digest(provider),
+            public_model=payload.model,
+            upstream_model=body["model"],
+            mapping_id=target.id if target is not None else requested_target.mapping_id,
+            provider_name=clean(provider["name"], 120),
+            route_scope=route_capture.scope if route_capture is not None else None,
+            route_binding=json.dumps(asdict(route_capture.binding), sort_keys=True, separators=(",", ":"))
+            if route_capture is not None else None,
+            quota_request_id=quota.request_id if quota is not None else None,
+            quota_rate=encode_quota_rate(quota.rate) if quota is not None else None,
+            usage_request_id=capture.fields["id"] if capture is not None else None,
+            usage_meta=usage_meta,
+        )
+
     upstream = None
     handed_off = False
     try:
         if payload.stream:
             upstream = await proxy.open_stream(base_url, api_key, body, payload.model, quota=quota)
+            if capture is not None and quota is not None:
+                capture.pin_gemini_quota_rate(quota.rate)
             upstream._decoder.usage_capture = capture
             upstream._decoder.route_capture = route_capture
+            if background:
+                upstream._decoder.background_capture = BackgroundCapture(CONTINUATIONS, _background_template())
             upstream._decoder.codex_images = (
                 "codex" in request.headers.get("originator", "").lower()
                 or "codex" in request.headers.get("user-agent", "").lower()
                 or request.headers.get("x-autollm-image-delivery") == "1"
             )
-            if capture is not None and quota is not None:
-                capture.pin_gemini_quota_rate(quota.rate)
             response = ManagedStreamingResponse(upstream, observation)
             if quota is not None:
                 response.headers.update(quota.headers)
             handed_off = True
             return response
-        result = await proxy.create_response(base_url, api_key, body, payload.model, quota=quota)
+        result = await proxy.create_response(base_url, api_key, body, payload.model, quota=quota,
+                                             allow_background=background)
+        if capture is not None and quota is not None:
+            capture.pin_gemini_quota_rate(quota.rate)
+        if background:
+            is_terminal = result.body["status"] in ("completed", "incomplete", "failed", "cancelled")
+            with anyio.CancelScope(shield=True):
+                await CONTINUATIONS.asave_background(replace(
+                    _background_template(),
+                    response_id=result.body["id"],
+                    settled=is_terminal,
+                ))
     except ProxyError as error:
         if quota is not None and error.code in UPSTREAM_FAILURES:
             quota.waive()
@@ -1624,11 +1972,12 @@ async def _managed_response(payload: ResponsesRequest, request: Request, context
             finally:
                 if quota is not None:
                     await quota.finish()
+    is_terminal = result.body["status"] in ("completed", "incomplete", "failed", "cancelled")
     if capture is not None:
         if quota is not None:
             capture.pin_gemini_quota_rate(quota.rate)
         capture.event(result.body)
-    if route_capture is not None:
+    if route_capture is not None and is_terminal:
         route_capture.event(result.body)
         await route_capture.commit()
     if observation is not None:

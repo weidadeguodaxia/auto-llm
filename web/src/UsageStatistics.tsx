@@ -128,7 +128,7 @@ export default function UsageStatistics({ managed }: { managed: boolean }) {
   const keys = Array.from(new Map((options?.keys ?? []).map((item) => [item.key_id, item])).values());
   function cell(id: string, r: RecordRow) {
     switch (id) {
-      case "status": return <span className={`usage-status ${r.status >= 200 && r.status < 300 && r.outcome === "completed" ? "ok" : "bad"}`} title={`HTTP ${r.status} · ${r.outcome}`}>{r.status}<small>{r.outcome === "completed" ? "成功" : r.outcome === "cancelled" ? "取消" : r.outcome === "incomplete" ? "未完成" : "失败"}</small></span>;
+      case "status": return <span className={`usage-status ${r.status >= 200 && r.status < 300 && (r.outcome === "completed" || r.outcome === "queued" || r.outcome === "in_progress") ? "ok" : "bad"}`} title={`HTTP ${r.status} · ${r.outcome}`}>{r.status}<small>{r.outcome === "completed" ? "成功" : r.outcome === "queued" ? "排队中" : r.outcome === "in_progress" ? "运行中" : r.outcome === "cancelled" ? "取消" : r.outcome === "incomplete" ? "未完成" : "失败"}</small></span>;
       case "model": return <div className="usage-model"><Tip value={r.requested_model} /><small>→ <Tip value={r.upstream_model} /></small>{r.provider_name && <small>{r.provider_name}</small>}</div>;
       case "key": return <Tip value={r.key_name} />;
       case "ip": return <Tip value={r.source_ip} />;

@@ -67,6 +67,27 @@ class UsageStore:
                 usage_rollup.record(db, row['id'])
         return self.writer.run(insert)
 
+    def update_background(self, request_id, updates):
+        allowed = (
+            "outcome", "input_tokens", "output_tokens", "reasoning_tokens",
+            "cached_tokens", "cache_write_tokens", "cost_usd", "cost_note",
+            "price_version", "error_summary",
+        )
+        fields = [(col, updates[col]) for col in allowed if col in updates]
+        if not fields:
+            return False
+
+        def apply(db):
+            row = db.execute("SELECT created_at, outcome FROM requests WHERE id=?", (request_id,)).fetchone()
+            if row is None or row["outcome"] not in ("queued", "in_progress"):
+                return False
+            assignments = ",".join(f"{col}=?" for col, _ in fields)
+            db.execute(f"UPDATE requests SET {assignments} WHERE id=?", [val for _, val in fields] + [request_id])
+            usage_rollup.rebuild(db, {int(row["created_at"] // 3600)})
+            return True
+
+        return self.writer.run(apply)
+
     def prices(self):
         import json
         with closing(self.connect()) as db:
@@ -211,7 +232,9 @@ class UsageCapture:
         tool = isinstance(tools, list) and any(isinstance(t, dict) and t.get("type") == "image_generation" for t in tools)
         fast = body.get('service_tier') in ('fast', 'priority')
         search = isinstance(tools, list) and any(isinstance(t, dict) and t.get('type') == 'web_search' for t in tools)
-        if not dedicated and not tool and not fast and not search and not is_gemini_model(model) and not media_types(body.get('input')):
+        bg_options = body.get('background_options')
+        bg_discount = isinstance(bg_options, dict) and bg_options.get('completion_window') in ('2h', '8h')
+        if not dedicated and not tool and not fast and not search and not bg_discount and not is_gemini_model(model) and not media_types(body.get('input')):
             return  # Ordinary text statistics keep their existing estimation rules.
         self.fields["price_version"] = document.get("version")
         if search:
@@ -237,9 +260,14 @@ class UsageCapture:
             self.fields["cost_note"] = "缺少可核对的 Gemini 终止用量，无法估价"
 
     def request(self, payload):
-        self.fields.update(requested_model=clean(payload.model), request_type="stream" if payload.stream else "sync")
         extra = payload.model_extra or {}
+        background = extra.get("background") is True
+        kind = ("background_stream" if payload.stream else "background") if background else ("stream" if payload.stream else "sync")
+        self.fields.update(requested_model=clean(payload.model), request_type=kind)
         self.cost_supported = extra.get("service_tier", "auto") in ("auto", "default", "standard")
+        bg_options = extra.get("background_options")
+        if isinstance(bg_options, dict) and bg_options.get("completion_window") in ("2h", "8h"):
+            self.cost_supported = False
         tools = extra.get("tools", [])
         if not isinstance(tools, list) or any(isinstance(tool, dict) and tool.get("type") in ("image_generation", "web_search", "web_search_preview", "file_search", "code_interpreter") for tool in tools):
             self.cost_supported = False
@@ -282,11 +310,17 @@ class UsageCapture:
         if isinstance(usage, dict):
             self.read_usage(usage)
         if response is body:
-            terminal_response = (self.fields["request_type"] == "sync" and response.get("object") == "response"
+            is_bg = self.fields["request_type"] == "background"
+            accepted_bg = is_bg and response.get("object") == "response" and response.get("status") in ("queued", "in_progress")
+            terminal_response = (self.fields["request_type"] in ("sync", "background") and response.get("object") == "response"
                                  and response.get("status") in ("completed", "failed", "incomplete", "cancelled"))
         else:
+            accepted_bg = False
             terminal_response = kind in ("response.completed", "response.failed", "response.incomplete", "response.cancelled")
-        if terminal_response or kind == "error":
+        if accepted_bg:
+            self.terminal = True
+            self.fields["outcome"] = response["status"]
+        elif terminal_response or kind == "error":
             self.terminal = True
             self.fields["outcome"] = {"error": "failed"}.get(kind, response.get("status", "failed"))
             if self.pinned_rate is not None and terminal_response:
@@ -315,6 +349,9 @@ class UsageCapture:
         if rate.get("vision_input"):
             self.fields["cost_note"] = "按模型总输入（含图文）、缓存和输出 Token 估算（USD），非上游账单"
             return
+        if rate.get("background_discount"):
+            self.fields["cost_note"] = "按后台完成窗口折扣及官方 Token 价格估算（USD），非上游账单"
+            return
         self.fields["cost_note"] = ("按实际服务等级及官方 Token 价格估算（USD），非上游账单" if "fast" in rate
                                     else "按官方图像及适用的文本 Token 价格估算（USD），非上游账单")
 
@@ -342,11 +379,14 @@ class UsageCapture:
             self.fields["tokens_per_second"] = round(out / (elapsed / 1000), 2) if elapsed > 0 else None
         if first is not None:
             self.fields["ttft_ms"] = round(first, 2)
-        if self.fields["outcome"] != "completed" and not self.fields["error_summary"]:
+        if self.fields["outcome"] not in ("completed", "queued", "in_progress") and not self.fields["error_summary"]:
             self.fields["error_summary"] = f"响应未完成（{self.fields['outcome']}）"
-        if self.fields["cost_note"] is None:
+        if self.fields["cost_note"] is None and self.fields["outcome"] not in ("queued", "in_progress"):
             estimate(self.fields, self.price_snapshot, self.cost_supported)
         return self.fields
+
+
+_TRACKED_USAGE_PATHS = frozenset({"/v1/responses", "/v1/images/generations", "/v1/images/edits"})
 
 
 class UsageMiddleware:
@@ -354,7 +394,7 @@ class UsageMiddleware:
         self.app, self.identity, self.store = app, identity, store
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope.get("method") != "POST" or not scope.get("path", "").startswith("/v1/"):
+        if scope["type"] != "http" or scope.get("method") != "POST" or scope.get("path", "") not in _TRACKED_USAGE_PATHS:
             return await self.app(scope, receive, send)
         received_at, started = time.time(), time.perf_counter()
         key = self.identity(scope)

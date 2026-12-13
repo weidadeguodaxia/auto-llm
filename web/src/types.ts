@@ -133,7 +133,7 @@ export type Observation = {
   kind: "preview" | "business" | "connection_test";
   mode: "demo" | "managed";
   stream: boolean;
-  outcome: "completed" | "failed" | "cancelled" | "incomplete";
+  outcome: "completed" | "failed" | "cancelled" | "incomplete" | "queued" | "in_progress";
   http_status: number | null;
   latency_ms: number | null;
   policy: string | null;

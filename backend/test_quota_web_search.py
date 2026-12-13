@@ -38,3 +38,20 @@ class SearchPricingTests(unittest.TestCase):
             with self.assertRaisesRegex(QuotaPriceError,tool): quote(DOC,MODEL,{'tools':[{'type':tool}]})
         with self.assertRaisesRegex(QuotaPriceError,'固定搜索'):
             quote({'models':{'gpt-4o-mini':BASE}},'gpt-4o-mini-2024-07-18',{'tools':TOOLS})
+
+    def test_persistent_clock_outputs_allowed_alongside_web_search(self):
+        tools = [*TOOLS, {'type': 'clock'}]
+        rate = quote(DOC, MODEL, {'tools': tools})
+        done = {
+            'status': 'completed',
+            'output': [
+                {'type': 'reasoning_deadline', 'id': 'rd_1', 'deadline': '2026-12-14T00:00:00Z', 'reason': 'activated'},
+                {'type': 'current_time_reminder', 'id': 'ctr_1', 'current_time': '2026-12-13T00:00:00Z'},
+                {'type': 'clock_call', 'id': 'cc_1', 'call_id': 'call_1'},
+                {'type': 'clock_call_output', 'id': 'cco_1', 'call_id': 'call_1', 'output': '2026-12-13T00:05:00Z'},
+                {'type': 'web_search_call'},
+            ],
+            'tool_usage': {'web_search': {'num_requests': 1}},
+            'usage': USAGE,
+        }
+        self.assertEqual(charge(rate, done), Decimal('0.00012') + Decimal('0.01'))

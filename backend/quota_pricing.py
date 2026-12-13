@@ -128,6 +128,7 @@ def model_rate(document, model, *, allow_reference=False):
 
 
 _STANDARD = ('default', 'standard', 'auto')
+_BACKGROUND_WINDOW_FACTORS = {'soonest': Decimal('1'), '2h': Decimal('0.7'), '8h': Decimal('0.6')}
 _HOSTED = {'image_generation', 'web_search', 'web_search_preview', 'file_search', 'code_interpreter', 'computer_use_preview', 'computer', 'container', 'mcp'}
 
 
@@ -185,6 +186,25 @@ def quote(document, upstream_model, body, *, allow_reference=False):
             raise QuotaPriceError(f'该模型不支持结算此工具：{label}')
     if is_image and (body.get('output_format') == 'svg' or body.get('partial_images', 0) != 0):
         raise QuotaPriceError('暂不支持 SVG 或部分图像附加费用')
+    bg_options = body.get('background_options')
+    if bg_options is not None:
+        if not isinstance(bg_options, dict):
+            raise QuotaPriceError('background_options 格式无效')
+        window = bg_options.get('completion_window', 'soonest')
+        if window is None:
+            window = 'soonest'
+        if not isinstance(window, str) or window not in _BACKGROUND_WINDOW_FACTORS:
+            raise QuotaPriceError('不支持的后台完成窗口费率')
+        if window != 'soonest':
+            if not body.get('background'):
+                raise QuotaPriceError('仅后台任务支持完成窗口折扣')
+            if body.get('stream'):
+                raise QuotaPriceError('后台折扣窗口不支持流式响应')
+            if is_image or tier not in _STANDARD:
+                raise QuotaPriceError('后台折扣窗口仅适用于标准文本费率')
+            if rate.get('contract'):
+                raise QuotaPriceError('自定义或参考费率未配置后台折扣窗口费率')
+            rate['background_discount'] = str(_BACKGROUND_WINDOW_FACTORS[window])
     return rate
 
 
@@ -373,4 +393,6 @@ def charge(rate, upstream_response_body, *, saw_search=False):
     if any(tokens[k] and rate[k] is None for k in tokens):
         raise QuotaPriceError('缺少实际使用的缓存读写费率')
     # Reasoning tokens are already part of output_tokens.
-    return extra + sum((Decimal(rate[k]) * n for k, n in tokens.items() if n), Decimal(0)) / 1_000_000
+    discount = Decimal(rate['background_discount']) if 'background_discount' in rate else Decimal('1')
+    model_cost = sum((Decimal(rate[k]) * n for k, n in tokens.items() if n), Decimal(0)) * discount / 1_000_000
+    return extra + model_cost

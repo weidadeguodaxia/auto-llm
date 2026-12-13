@@ -16,7 +16,9 @@ managed 模式下，在左侧菜单「套餐额度」管理。**更新程序不�
 
 任意已配置可用文本费率（官方价、手动约定价或参考价）的非独立生图模型均接受 `/v1/responses` 图片输入（用户图片、会话历史图片、工具返回图片和截图）；Astra、Sol、Terra、Luna 等已核实的 OpenAI 官方视觉型号额外接受 Responses 文档输入（`input_file`，含 PDF）。网关沿用原始输入，不下载附件，不按图片数量、尺寸或文件大小估价。[视觉输入](https://developers.openai.com/api/docs/guides/images-vision)转换为主模型输入 token；[文档输入](https://developers.openai.com/api/docs/guides/file-inputs)可包含提取文本和页面图像。使用上游报告的总输入、缓存及输出，按实际 Standard 或 Fast 档结算；可选的图像输入子计数已包含在总输入内不重复扣费。用量矛盾或非 Gemini 模型的未定价图像输出仍进入待核账。文件 ID 须在所选上游可用，本次不新增文件上传或跨服务商转存。
 
-[GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) 不支持原生音频或视频。额度启用时，此 Responses 路由会在业务出站前返回 400 `unsupported_input_modality`，建议传转写文本、关键帧或字幕。未列入已核实官方视觉清单或仅配置约定价/参考价的模型，文档输入（`input_file`）仍在业务出站前返回 422。
+[GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) 与 [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) 均已列入官方视觉输入清单（支持图片与 `input_file` 文档按主模型输入 token 计费）。额度启用时，原生音频或视频输入仍在本路由出站前返回 400 `unsupported_input_modality`，建议传转写文本、关键帧或字幕。未列入已核实官方视觉清单或仅配置约定价/参考价的模型，文档输入（`input_file`）仍在业务出站前返回 422。
+
+后台 Responses（`background: true`）在创建出站前执行额度预检与准入：若创建响应即为终态则即时结算；若返回 `queued` / `in_progress` 或流式建连后中途断开，账本暂记待结算，后续通过 `GET /v1/responses/{response_id}`（轮询或续流）或 `POST /v1/responses/{response_id}/cancel` 首次观察到终态时自动按原锁定费率幂等结算，重复查询不重复扣费。`background_options.completion_window` 为 `soonest` 按原标准价计费，`2h` / `8h` 按官方标准文本价 7 折 / 6 折结算（仅适用于非流式标准文本官方费率，不可叠加 Fast 或生图）。持续推理所需的免费 `clock` 工具及其输出项（`reasoning_deadline`、`current_time_reminder`、`clock_call`、`clock_call_output`）按主模型 token 计费，不产生额外工具费。
 
 ## 生图如何结算
 

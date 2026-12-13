@@ -43,6 +43,10 @@ class SSEDecoder:
         self.terminal_tail_bytes = 0
         self.usage_capture = None
         self.route_capture = None
+        self.background_capture = None
+        self.background_finalizer = None
+        self.saw_search = False
+        self._pending_terminal_response = None
         self.quota = quota
         self.codex_images = False
         self._image_added: set[str] = set()
@@ -158,8 +162,12 @@ class SSEDecoder:
             raise ProxyError(502, "invalid_response")
         sequence = body.get("sequence_number")
         response = body.get("response")
-        if self.quota is not None and observes_search(body):
-            self.quota.saw_search = True
+        if observes_search(body):
+            self.saw_search = True
+            if self.quota is not None:
+                self.quota.saw_search = True
+        if self.background_capture is not None:
+            self.background_capture.event(body)
         if kind in _TERMINAL:
             if (not isinstance(response, dict) or response.get("object") != "response"
                     or not isinstance(response.get("id"), str) or not response["id"]
@@ -167,10 +175,12 @@ class SSEDecoder:
                     or not isinstance(response.get("model"), str) or not response["model"]
                     or not isinstance(response.get("output"), list)):
                 raise ProxyError(502, "invalid_response")
+            if self.background_finalizer is not None:
+                self._pending_terminal_response = dict(response)
             if self.quota is not None:
                 self.quota.terminal(response)
         prefix = self._image_events(body) if self.codex_images else []
-        if type(body.get("sequence_number")) is int:
+        if kind != "keepalive" and type(body.get("sequence_number")) is int:
             self.sequence_number = max(self.sequence_number, body["sequence_number"])
         if isinstance(response, dict):
             if response.get("object") == "response" and "model" in response:
@@ -261,6 +271,11 @@ class OwnedStream:
                 if event[1] and self._decoder.quota is not None:
                     # Commit before forwarding the terminal event (or any continuation I/O).
                     await self._decoder.quota.finish()
+                if event[1] and self._decoder.background_finalizer is not None and self._decoder._pending_terminal_response is not None:
+                    raw_response, self._decoder._pending_terminal_response = self._decoder._pending_terminal_response, None
+                    await self._decoder.background_finalizer(raw_response, self._decoder.saw_search)
+                if self._decoder.background_capture is not None:
+                    await self._decoder.background_capture.commit()
                 if self._decoder.route_capture is not None:
                     await self._decoder.route_capture.commit()
                 yield event

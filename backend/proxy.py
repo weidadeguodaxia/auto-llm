@@ -178,6 +178,28 @@ UPSTREAM_FAILURES = frozenset({
 
 
 _IMAGE_PATHS = frozenset({"/images/generations", "/images/edits"})
+_TERMINAL_RESPONSE_STATUSES = frozenset({"completed", "incomplete", "failed", "cancelled"})
+_BACKGROUND_RESPONSE_STATUSES = _TERMINAL_RESPONSE_STATUSES | frozenset({"queued", "in_progress"})
+
+
+def _validate_response_object(body: dict, headers: dict[str, str], *,
+                              expected_id: str | None = None, allow_non_terminal: bool = False) -> None:
+    allowed = _BACKGROUND_RESPONSE_STATUSES if allow_non_terminal else _TERMINAL_RESPONSE_STATUSES
+    status = body.get("status")
+    output = body.get("output")
+    output_ok = isinstance(output, list) if (isinstance(status, str) and status in _TERMINAL_RESPONSE_STATUSES) else (output is None or isinstance(output, list))
+    if (body.get("object") != "response" or not isinstance(body.get("id"), str) or not body["id"]
+            or (expected_id is not None and body["id"] != expected_id)
+            or not isinstance(body.get("model"), str) or not body["model"]
+            or not isinstance(status, str) or status not in allowed or not output_ok):
+        raise ProxyError(502, "invalid_response", headers)
+
+
+def _finalize_public_response(body: dict, public_model: str) -> dict:
+    body["model"] = public_model
+    if body.get("error") is not None:
+        body["error"] = {"code": "upstream_error", "message": _MESSAGES["upstream_error"]}
+    return body
 
 
 def _validate_image_response(body: dict, headers: dict[str, str]) -> None:
@@ -264,7 +286,8 @@ class BusinessProxy:
                        path: str, payload: dict | None = None, *, quota=None, image_extension=False,
                        form_data: dict[str, str] | None = None,
                        files: list[tuple[str, tuple[str, bytes, str]]] | None = None,
-                       quota_payload: dict | None = None) -> tuple[dict, int, dict[str, str]]:
+                       quota_payload: dict | None = None,
+                       params: list[tuple[str, str]] | None = None) -> tuple[dict, int, dict[str, str]]:
         self._validate_request(base_url, api_key)
         await self._admit()
         try:
@@ -277,9 +300,10 @@ class BusinessProxy:
                             headers["x-openai-actor-authorization"] = "local-image-extension"
                         if files is not None or form_data is not None:
                             request = client.build_request(method, base_url + path, headers=headers,
-                                                           data=form_data, files=files)
+                                                           data=form_data, files=files, params=params)
                         else:
-                            request = client.build_request(method, base_url + path, headers=headers, json=payload)
+                            request = client.build_request(method, base_url + path, headers=headers,
+                                                           json=payload, params=params)
                         response = await _send(client, request,
                                                quota_payload if quota_payload is not None else payload,
                                                quota, stream=images)
@@ -340,17 +364,46 @@ class BusinessProxy:
         return names
 
     async def create_response(self, base_url: str, api_key: str, payload: dict[str, Any],
-                              public_model: str, *, quota=None) -> ProxyResult:
+                              public_model: str, *, quota=None, allow_background: bool = False) -> ProxyResult:
         body, status, headers = await self._request("POST", base_url, api_key, "/responses", payload, quota=quota)
-        if (body.get("object") != "response" or not isinstance(body.get("id"), str) or not body["id"]
-                or not isinstance(body.get("model"), str) or not body["model"] or not isinstance(body.get("output"), list)
-                or body.get("status") not in ("completed", "incomplete", "failed", "cancelled")):
-            raise ProxyError(502, "invalid_response", headers)
-        if quota is not None:
+        _validate_response_object(body, headers, allow_non_terminal=allow_background)
+        if quota is not None and body.get("status") in _TERMINAL_RESPONSE_STATUSES:
             quota.terminal(body)
-        body["model"] = public_model
-        if body.get("error") is not None:
-            body["error"] = {"code": "upstream_error", "message": _MESSAGES["upstream_error"]}
+        _finalize_public_response(body, public_model)
+        return ProxyResult(body=body, status_code=status, headers=headers)
+
+    async def retrieve_response(self, base_url: str, api_key: str, response_id: str, public_model: str, *,
+                                params: list[tuple[str, str]] | None = None, on_terminal=None) -> ProxyResult:
+        body, status, headers = await self._request("GET", base_url, api_key, f"/responses/{response_id}",
+                                                    params=params)
+        _validate_response_object(body, headers, expected_id=response_id, allow_non_terminal=True)
+        if on_terminal is not None and body.get("status") in _TERMINAL_RESPONSE_STATUSES:
+            await on_terminal(body)
+        _finalize_public_response(body, public_model)
+        return ProxyResult(body=body, status_code=status, headers=headers)
+
+    async def cancel_response(self, base_url: str, api_key: str, response_id: str, public_model: str, *,
+                              on_terminal=None) -> ProxyResult:
+        body, status, headers = await self._request("POST", base_url, api_key, f"/responses/{response_id}/cancel")
+        _validate_response_object(body, headers, expected_id=response_id, allow_non_terminal=True)
+        if on_terminal is not None and body.get("status") in _TERMINAL_RESPONSE_STATUSES:
+            await on_terminal(body)
+        _finalize_public_response(body, public_model)
+        return ProxyResult(body=body, status_code=status, headers=headers)
+
+    async def delete_response(self, base_url: str, api_key: str, response_id: str) -> ProxyResult:
+        body, status, headers = await self._request("DELETE", base_url, api_key, f"/responses/{response_id}")
+        if (not isinstance(body.get("deleted"), bool)
+                or ("id" in body and body.get("id") != response_id)):
+            raise ProxyError(502, "invalid_response", headers)
+        return ProxyResult(body=body, status_code=status, headers=headers)
+
+    async def list_input_items(self, base_url: str, api_key: str, response_id: str, *,
+                               params: list[tuple[str, str]] | None = None) -> ProxyResult:
+        body, status, headers = await self._request("GET", base_url, api_key, f"/responses/{response_id}/input_items",
+                                                    params=params)
+        if body.get("object") != "list" or not isinstance(body.get("data"), list):
+            raise ProxyError(502, "invalid_response", headers)
         return ProxyResult(body=body, status_code=status, headers=headers)
 
     async def _image_request(self, path: str, base_url: str, api_key: str, payload: dict | None = None, *,
@@ -374,7 +427,9 @@ class BusinessProxy:
                                          quota=quota, image_extension=image_extension,
                                          form_data=form_data, files=files, quota_payload=quota_payload)
 
-    async def open_stream(self, base_url: str, api_key: str, payload: dict[str, Any], public_model: str, *, quota=None):
+    async def _open_sse(self, method: str, base_url: str, api_key: str, path: str, public_model: str, *,
+                        payload: dict[str, Any] | None = None, params: list[tuple[str, str]] | None = None,
+                        quota=None):
         """Return an owned stream only after the upstream status and headers pass."""
         from backend.streaming import OwnedStream
 
@@ -387,7 +442,7 @@ class BusinessProxy:
         try:
             client = self._client(stream=True)
             async with asyncio.timeout_at(deadline):
-                request = client.build_request("POST", base_url + "/responses", json=payload,
+                request = client.build_request(method, base_url + path, json=payload, params=params,
                     headers={"Authorization": f"Bearer {api_key}", "Accept": "text/event-stream"})
                 response = await _send(client, request, payload, quota, stream=True)
             headers = _safe_headers(response, api_key)
@@ -425,3 +480,10 @@ class BusinessProxy:
                                 await client.aclose()
                         finally:
                             self._slots.release()
+
+    async def open_stream(self, base_url: str, api_key: str, payload: dict[str, Any], public_model: str, *, quota=None):
+        return await self._open_sse("POST", base_url, api_key, "/responses", public_model, payload=payload, quota=quota)
+
+    async def open_retrieve_stream(self, base_url: str, api_key: str, response_id: str, public_model: str, *,
+                                   params: list[tuple[str, str]] | None = None):
+        return await self._open_sse("GET", base_url, api_key, f"/responses/{response_id}", public_model, params=params)

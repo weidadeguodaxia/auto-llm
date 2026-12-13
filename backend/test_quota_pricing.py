@@ -169,6 +169,25 @@ class QuotaPriceTests(TestCase):
             body = {'usage': {'input_tokens':10, 'output_tokens':0, 'input_tokens_details':{'cached_tokens':0}, **changed}}
             with self.subTest(changed=changed), self.assertRaises(QuotaPriceError): charge(rate,body)
 
+    def test_background_completion_window_discounts_and_clock_tool(self):
+        usage = {'usage': {'input_tokens': 1000, 'output_tokens': 100, 'input_tokens_details': {'cached_tokens': 0}}}
+        # Base cost: (1000*2.5 + 100*10) / 1e6 = 0.0035
+        soonest = quote(DOC, 'text-a', {'background': True, 'background_options': {'completion_window': 'soonest'},
+                                        'tools': [{'type': 'clock'}]})
+        self.assertEqual(charge(soonest, usage), Decimal('0.0035'))
+        win_2h = quote(DOC, 'text-a', {'background': True, 'background_options': {'completion_window': '2h'}})
+        self.assertEqual(charge(win_2h, usage), Decimal('0.00245'))
+        win_8h = quote(DOC, 'text-a', {'background': True, 'background_options': {'completion_window': '8h'}})
+        self.assertEqual(charge(win_8h, usage), Decimal('0.0021'))
+        for bad in (
+            {'background': False, 'background_options': {'completion_window': '2h'}},
+            {'background': True, 'stream': True, 'background_options': {'completion_window': '8h'}},
+            {'background': True, 'service_tier': 'priority', 'background_options': {'completion_window': '2h'}},
+            {'background': True, 'background_options': {'completion_window': '24h'}},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(QuotaPriceError):
+                quote(DOC, 'text-a', bad)
+
 
 class QuotaAdminTests(AccessApiFixture):
     async def test_reset_all_security_scope_and_default_assignment(self):

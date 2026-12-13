@@ -75,7 +75,7 @@ class BusinessApiTests(AccessApiFixture):
 
     async def test_unsupported_stateful_shapes_fail_before_network(self):
         created = await self.make_key()
-        for extra in ({"previous_response_id": "resp_previous"}, {"conversation": "conv_synthetic"}, {"background": True}):
+        for extra in ({"previous_response_id": "resp_previous"}, {"conversation": "conv_synthetic"}):
             with self.subTest(extra=extra):
                 result = await self.post(created["api_key"], {"model": "alpha--sol-a", "input": "example", **extra})
                 self.assertEqual(result.status_code, 501, result.text)

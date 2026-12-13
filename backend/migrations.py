@@ -135,6 +135,20 @@ CONTINUATION_SCHEMA = (
     "kind TEXT, binding TEXT, expires_at REAL NOT NULL, PRIMARY KEY(scope,call_hash)) WITHOUT ROWID",
     "CREATE INDEX route_expiry ON route_bindings(expires_at)",
 )
+BACKGROUND_RESPONSE_SCHEMA = (
+    "CREATE TABLE background_responses ("
+    "key_id TEXT NOT NULL, response_id TEXT NOT NULL, key_digest TEXT NOT NULL, "
+    "provider_id TEXT NOT NULL, connection_hash TEXT NOT NULL, "
+    "public_model TEXT NOT NULL, upstream_model TEXT NOT NULL, "
+    "mapping_id TEXT, provider_name TEXT, route_scope TEXT, route_binding TEXT, "
+    "quota_request_id TEXT, quota_rate TEXT, usage_request_id TEXT, usage_meta TEXT, "
+    "saw_search INTEGER NOT NULL DEFAULT 0 CHECK(saw_search IN (0,1)), "
+    "settled INTEGER NOT NULL DEFAULT 0 CHECK(settled IN (0,1)), "
+    "deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1)), "
+    "created_at REAL NOT NULL, expires_at REAL NOT NULL, "
+    "PRIMARY KEY(key_id,response_id)) WITHOUT ROWID",
+    "CREATE INDEX background_response_expiry ON background_responses(expires_at)",
+)
 # Frozen usage v3. Money is stored as canonical decimal USD, never SQLite REAL.
 QUOTA_SCHEMA = (
     "CREATE TABLE quota_settings(id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))",
@@ -177,7 +191,11 @@ MIGRATIONS = {
                   (*QUOTA_SCHEMA, "INSERT INTO quota_plans VALUES ('default','默认套餐','25','100')"),
                   (*USAGE_SCHEMA, *ROLLUP_SCHEMA, *QUOTA_SCHEMA)),
     ),
-    "continuations": (Migration(1, "route_ownership", CONTINUATION_SCHEMA, CONTINUATION_SCHEMA),),
+    "continuations": (
+        Migration(1, "route_ownership", CONTINUATION_SCHEMA, CONTINUATION_SCHEMA),
+        Migration(2, "background_responses", BACKGROUND_RESPONSE_SCHEMA,
+                  (*CONTINUATION_SCHEMA, *BACKGROUND_RESPONSE_SCHEMA)),
+    ),
 }
 APPLICATION_IDS = {"config": 0x414C4C4D, "key_vault": 0x414C4B56,
                    "usage": 0x414C5553, "continuations": 0x414C4354}

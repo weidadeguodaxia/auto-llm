@@ -2,6 +2,43 @@
   "source": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/models-manager/models.json",
   "synced_at": 1796299383.822556,
   "models": {
+    "gpt-6.3-astra": {
+      "codex_levels": [
+        {
+          "effort": "low",
+          "description": "low"
+        },
+        {
+          "effort": "medium",
+          "description": "medium"
+        },
+        {
+          "effort": "high",
+          "description": "high"
+        },
+        {
+          "effort": "xhigh",
+          "description": "xhigh"
+        },
+        {
+          "effort": "max",
+          "description": "max"
+        }
+      ],
+      "codex_default": "low",
+      "supports_persistent_reasoning": true,
+      "context_window": 272000,
+      "api_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ],
+      "api_default": null,
+      "api_source": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+      "api_verified_at": 1796299380.8700771
+    },
     "gpt-6.2-sol": {
       "codex_levels": [
         {
