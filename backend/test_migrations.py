@@ -146,7 +146,7 @@ class MigrationTests(unittest.TestCase):
             m.migrate_connection(db, "config", create=True)
         self.assertEqual(m._schema(db, history=True), {})
         self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 0)
-        self.assertEqual(m.migrate_connection(db, "config", create=True).applied, (1, 2))
+        self.assertEqual(m.migrate_connection(db, "config", create=True).applied, (1, 2, 3))
 
     def test_post_step_schema_validation_and_transaction_controls_fail_closed(self):
         db = self.connect()
@@ -234,7 +234,7 @@ class MigrationTests(unittest.TestCase):
         self.assertEqual(store.revision, 1)
         self.assertEqual(store.load(), {"models": [{"id": "sol"}]})
         self.assertEqual(db.execute("SELECT * FROM revisions").fetchall(), before)
-        self.assertEqual([r[3] for r in self.rows(db)], [1, 0])
+        self.assertEqual([r[3] for r in self.rows(db)], [1, 0, 0])
         self.assertIsNone(store.integration_token())
 
     def test_tracked_config_v1_upgrades_with_token_disabled_and_revisions_intact(self):
@@ -244,11 +244,29 @@ class MigrationTests(unittest.TestCase):
             old_store.save({"models": [{"id": "sol"}]}, expected_revision=0)
             old_store.close()
         result = m.migrate_database("config", path)
-        self.assertEqual((result.from_version, result.applied), (1, (2,)))
+        self.assertEqual((result.from_version, result.applied), (1, (2, 3)))
         store = ConfigStore(path)
         self.addCleanup(store.close)
         self.assertEqual((store.revision, store.load(), store.integration_token()),
                          (1, {"models": [{"id": "sol"}]}, None))
+
+    def test_config_v2_token_survives_upgrade_with_unknown_grants(self):
+        path = self.paths["config"]
+        with patch.dict(m.MIGRATIONS, {"config": m.MIGRATIONS["config"][:2]}):
+            m.migrate_database("config", path, create=True)
+        with closing(sqlite3.connect(path)) as db:
+            db.execute("INSERT INTO integration_token VALUES(1,?,?)", (b"a" * 32, "original"))
+            db.commit()
+        store = ConfigStore(path)
+        self.addCleanup(store.close)
+        self.assertEqual(store.integration_token(), (b"a" * 32, "original", None, None))
+        store.backfill_integration_grants(b"b" * 32, True, True)
+        self.assertIsNone(store.integration_token().reveal_keys)
+        store.backfill_integration_grants(b"a" * 32, False, True)
+        self.assertEqual(store.integration_token(), (b"a" * 32, "original", 0, 1))
+        store.set_integration_token(None)
+        store.backfill_integration_grants(b"a" * 32, True, True)
+        self.assertIsNone(store.integration_token())
 
     def test_baseline_schema_checks_types_constraints_indexes_and_extra_objects(self):
         bad_schemas = (
@@ -525,7 +543,7 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(output["achieved_targets"]["config"], None)
             self.assertEqual(self.paths["config"].read_bytes(), before)
         code, output = self.cli("--apply")
-        self.assertEqual((code, output["achieved_targets"]["config"]), (0, 2))
+        self.assertEqual((code, output["achieved_targets"]["config"]), (0, 3))
         for kind in ("usage", "continuations", "key_vault"):
             result = next(r for r in output["results"] if r["kind"] == kind)
             self.assertEqual(result["status"], "not-created")

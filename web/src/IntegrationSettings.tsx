@@ -2,7 +2,12 @@ import { useEffect, useState } from "react";
 import { Copy } from "lucide-react";
 import { api } from "./types";
 
-type TokenStatus = { configured: boolean; updated_at: string | null };
+type TokenStatus = {
+  configured: boolean;
+  updated_at: string | null;
+  provision_keys?: boolean | null;
+  reveal_keys?: boolean | null;
+};
 const endpoint = "/api/settings/integration-token";
 
 export default function IntegrationSettings() {
@@ -13,12 +18,19 @@ export default function IntegrationSettings() {
   const [copied, setCopied] = useState(false);
   const [provisionKeys, setProvisionKeys] = useState(false);
   const [revealKeys, setRevealKeys] = useState(false);
+  const grantsPending = status?.configured && (status.provision_keys == null || status.reveal_keys == null);
+
+  function applyStatus(next: TokenStatus) {
+    setStatus(next);
+    setProvisionKeys(next.provision_keys === true);
+    setRevealKeys(next.reveal_keys === true);
+  }
 
   async function load() {
     setBusy(true);
     setError("");
     try {
-      setStatus(await api<TokenStatus>(endpoint));
+      applyStatus(await api<TokenStatus>(endpoint));
     } catch (e) {
       setError(e instanceof Error ? e.message : "无法读取 Token 状态");
     } finally {
@@ -41,9 +53,8 @@ export default function IntegrationSettings() {
       const { token, ...next } = await api<TokenStatus & { token?: string }>(
         endpoint, method === "POST" ? { provision_keys: provisionKeys, reveal_keys: revealKeys } : {}, method,
       );
-      setStatus(next);
+      applyStatus(next);
       setToken(token ?? "");
-      setRevealKeys(false);
     } catch (e) {
       setStatus(null);
       setToken("");
@@ -76,9 +87,12 @@ export default function IntegrationSettings() {
         <h2 id="integration-token-heading">专用 API Token</h2>
         <span role="status">{status ? (status.configured ? "已配置" : "未配置") : (busy ? "读取中…" : "状态未知")}</span>
       </div>
-      <p className="muted">默认可查询凭证列表、使用统计和套餐，以及重置额度。下方权限相互独立，仅用于下一次生成或轮换，不代表当前 Token 的权限。</p>
+      <p className="muted">默认可查询凭证列表、使用统计和套餐，以及重置额度。更改勾选项后，只有生成或轮换 Token 才会生效。</p>
       <p className="muted">请求前缀：<code>/api/integration</code>；认证头：<code>Authorization: Bearer &lt;Token&gt;</code>。</p>
       {status?.updated_at && <p className="muted">最近生成：{new Date(status.updated_at).toLocaleString("zh-CN", { hour12: false })}</p>}
+      {status?.configured && (grantsPending
+        ? <p>当前 Token 权限待确认。请用当前 Token 调用一次 <code>GET /api/integration/virtual-keys</code> 后刷新，无需轮换。下方勾选项仅用于新 Token。</p>
+        : <p>当前 Token 权限：凭证管理{status.provision_keys ? "已开启" : "未开启"}，明文读取{status.reveal_keys ? "已开启" : "未开启"}。</p>)}
       {token && <div className="integration-token-display">
         <label htmlFor="new-integration-token">新 Token · 仅此一次显示，请复制并妥善保存</label>
         <input id="new-integration-token" value={token} readOnly autoComplete="off" spellCheck={false} onFocus={(event) => event.currentTarget.select()} />

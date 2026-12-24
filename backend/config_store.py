@@ -7,10 +7,18 @@ import re
 import sqlite3
 from pathlib import Path
 from threading import RLock
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from backend.effort_variants import valid_upstream_efforts
 from backend.migrations import MigrationError, latest_version, migrate_connection
+
+
+class IntegrationToken(NamedTuple):
+    digest: bytes
+    updated_at: str
+    provision_keys: int | None
+    reveal_keys: int | None
 
 
 class ConfigStoreError(Exception):
@@ -208,20 +216,30 @@ class ConfigStore:
             raise ConfigStoreError("corrupt")
         return active or 0
 
-    def integration_token(self) -> tuple[bytes, str] | None:
+    def integration_token(self) -> IntegrationToken | None:
         with self._lock:
-            return self._connection().execute(
-                "SELECT digest, updated_at FROM integration_token WHERE id=1"
+            row = self._connection().execute(
+                "SELECT digest, updated_at, provision_keys, reveal_keys FROM integration_token WHERE id=1"
             ).fetchone()
+            return IntegrationToken(*row) if row else None
 
-    def set_integration_token(self, value: tuple[bytes, str] | None) -> None:
+    def set_integration_token(self, value: IntegrationToken | None) -> None:
         with self._lock:
             db = self._connection()
             if value is None:
                 db.execute("DELETE FROM integration_token WHERE id=1")
             else:
-                db.execute("INSERT INTO integration_token VALUES (1,?,?) "
-                           "ON CONFLICT(id) DO UPDATE SET digest=excluded.digest, updated_at=excluded.updated_at", value)
+                db.execute("INSERT INTO integration_token(id,digest,updated_at,provision_keys,reveal_keys) "
+                           "VALUES (1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET digest=excluded.digest, "
+                           "updated_at=excluded.updated_at, provision_keys=excluded.provision_keys, "
+                           "reveal_keys=excluded.reveal_keys", value)
+
+    def backfill_integration_grants(self, digest: bytes, provision: bool, reveal: bool) -> None:
+        # Never overwrite a token rotated or revoked after authentication.
+        with self._lock:
+            self._connection().execute(
+                "UPDATE integration_token SET provision_keys=?, reveal_keys=? WHERE id=1 AND digest=? "
+                "AND provision_keys IS NULL AND reveal_keys IS NULL", (provision, reveal, digest))
 
     @staticmethod
     def _decode(data: object) -> dict:

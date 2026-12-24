@@ -5,7 +5,7 @@ import re
 import secrets
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -19,7 +19,7 @@ from pydantic import Field, SecretStr, StrictBool, model_validator
 from backend.access_api import access_validator
 from backend.access_runtime import permitted_models
 from backend.access_store import AccessStoreError
-from backend.config_store import ConfigStoreError
+from backend.config_store import ConfigStoreError, IntegrationToken
 from backend.quota import DEFAULT_PLAN_ID
 from backend.quota_api import Input, Selection, errors
 from backend.quota_pricing import enabled
@@ -106,8 +106,12 @@ def _identity(row):
     return {field: row[field] for field in ("id", "name", "enabled", "created_at")}
 
 
-def _status(row):
-    return {"configured": row is not None, "updated_at": row[1] if row else None}
+def _status(row: IntegrationToken | None):
+    if row is None:
+        return {"configured": False, "updated_at": None}
+    return {"configured": True, "updated_at": row.updated_at,
+            "provision_keys": None if row.provision_keys is None else bool(row.provision_keys),
+            "reveal_keys": None if row.reveal_keys is None else bool(row.reveal_keys)}
 
 
 @contextmanager
@@ -130,13 +134,15 @@ def build_router(main):
 
     @router.post(settings_path, dependencies=admin)
     def rotate_token(payload: TokenOptions | None = None):
+        payload = payload or TokenOptions()
         prefix = TOKEN_PREFIX
-        if payload and payload.provision_keys:
+        if payload.provision_keys:
             prefix += "provision-"
-        if payload and payload.reveal_keys:
+        if payload.reveal_keys:
             prefix += "reveal-"
         token = prefix + secrets.token_urlsafe(32)
-        row = (hashlib.sha256(token.encode("ascii")).digest(), datetime.now(timezone.utc).isoformat())
+        row = IntegrationToken(hashlib.sha256(token.encode("ascii")).digest(), datetime.now(timezone.utc).isoformat(),
+                               payload.provision_keys, payload.reveal_keys)
         with token_errors():
             main._store().set_integration_token(row)
         return {**_status(row), "token": token}
@@ -158,13 +164,19 @@ def build_router(main):
         if not match:
             raise denied
         with token_errors():
-            row = main._store().integration_token()
-        if row is None or not hmac.compare_digest(row[0], hashlib.sha256(token.encode("ascii")).digest()):
+            store = main._store()
+            row = store.integration_token()
+        if row is None or not hmac.compare_digest(row.digest, hashlib.sha256(token.encode("ascii")).digest()):
             raise denied
         # The digest covers both grants. The fixed-length suffix prevents any
         # random bytes in an existing token from being interpreted as a grant.
-        return TokenOptions(provision_keys=match["provision"] is not None,
-                            reveal_keys=match["reveal"] is not None)
+        grants = TokenOptions(provision_keys=match["provision"] is not None,
+                              reveal_keys=match["reveal"] is not None)
+        if row.provision_keys is None and row.reveal_keys is None:
+            # Only UI metadata. A failed write can retry on the next authenticated request.
+            with suppress(ConfigStoreError, sqlite3.Error, OSError):
+                store.backfill_integration_grants(row.digest, grants.provision_keys, grants.reveal_keys)
+        return grants
 
     def require_provision(grants: TokenOptions = Depends(require_token)):
         if not grants.provision_keys:

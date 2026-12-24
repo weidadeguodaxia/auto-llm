@@ -46,7 +46,9 @@ class IntegrationApiTests(AccessApiFixture):
         self.assertEqual(set(listed.json()["virtual_keys"][0]), {"id", "name", "enabled", "created_at"})
         self.assertNotIn(key["api_key"], listed.text)
         status = await self.client.get(SETTINGS)
-        self.assertEqual(set(status.json()), {"configured", "updated_at"})
+        self.assertEqual(set(status.json()), {"configured", "updated_at", "provision_keys", "reveal_keys"})
+        self.assertIs(status.json()["provision_keys"], False)
+        self.assertIs(status.json()["reveal_keys"], False)
         self.assertNotIn(token, status.text)
         self.assertEqual((await self.models(token)).status_code, 401)
         self.assertEqual((await self.client.get(keys_path, headers=[("Authorization", "Bearer " + token)] * 2)).status_code, 401)
@@ -65,6 +67,39 @@ class IntegrationApiTests(AccessApiFixture):
             self.assertEqual((await self.client.get(keys_path, headers=auth(new))).status_code, 404)
             self.assertEqual((await self.client.get(SETTINGS)).status_code, 409)
         self.assertEqual(self.calls, [])
+
+    async def test_admin_status_restores_grants_after_reopening_and_rotation(self):
+        await self.login()
+        for provision, reveal in [(True, True), (False, True), (True, False), (False, False)]:
+            grants = {"provision_keys": provision, "reveal_keys": reveal}
+            issued = (await self.client.post(SETTINGS, headers=self.write_headers, json=grants)).json()
+            token = issued.pop("token")
+            with patch.object(main, "CONFIG_STORE", ConfigStore(self.config_store.path)) as restored:
+                try:
+                    status = await self.client.get(SETTINGS)
+                finally:
+                    restored.close()
+            self.assertEqual(status.json(), issued)
+            self.assertEqual(status.json(), {"configured": True, "updated_at": issued["updated_at"], **grants})
+            self.assertNotIn(token, status.text)
+            self.assertEqual(status.headers["cache-control"], "no-store")
+
+    async def test_legacy_grants_backfill_only_after_auth_and_never_authorize(self):
+        await self.login()
+        issued = (await self.client.post(SETTINGS, headers=self.write_headers, json={"reveal_keys": True})).json()
+        token = issued.pop("token")
+        row = self.config_store.integration_token()
+        self.config_store.set_integration_token(row._replace(provision_keys=None, reveal_keys=None))
+        forged = token.replace("integration-reveal-", "integration-provision-reveal-")
+        self.assertEqual((await self.client.get(API + "/virtual-keys", headers=auth(forged))).status_code, 401)
+        self.assertEqual((await self.client.get(SETTINGS)).json(), {**issued, "provision_keys": None, "reveal_keys": None})
+        with patch.object(self.config_store, "backfill_integration_grants", side_effect=OSError):
+            self.assertEqual((await self.client.get(API + "/virtual-keys", headers=auth(token))).status_code, 200)
+        self.assertIsNone(self.config_store.integration_token().reveal_keys)
+        self.assertEqual((await self.client.get(API + "/virtual-keys", headers=auth(token))).status_code, 200)
+        self.assertEqual((await self.client.get(SETTINGS)).json(), issued)
+        self.config_store.set_integration_token(row._replace(provision_keys=1))
+        self.assertEqual((await self.client.get(API + "/virtual-key-options", headers=auth(token))).status_code, 403)
 
     async def test_provisioning_is_opt_in_and_does_not_expand_other_credentials(self):
         regular = await self.issue()

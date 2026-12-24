@@ -174,11 +174,17 @@ INTEGRATION_TOKEN_SCHEMA = (
     "CREATE TABLE integration_token (id INTEGER PRIMARY KEY CHECK(id=1), "
     "digest BLOB NOT NULL CHECK(typeof(digest)='blob' AND length(digest)=32), updated_at TEXT NOT NULL)",
 )
+INTEGRATION_TOKEN_GRANTS = (
+    "ALTER TABLE integration_token ADD COLUMN provision_keys INTEGER CHECK(provision_keys IN (0,1))",
+    "ALTER TABLE integration_token ADD COLUMN reveal_keys INTEGER CHECK(reveal_keys IN (0,1))",
+)
 MIGRATIONS = {
     "config": (
         Migration(1, "configuration_revisions",
                   (*CONFIG_SCHEMA, "INSERT INTO state VALUES (1,NULL)"), CONFIG_SCHEMA),
         Migration(2, "integration_token", INTEGRATION_TOKEN_SCHEMA, (*CONFIG_SCHEMA, *INTEGRATION_TOKEN_SCHEMA)),
+        Migration(3, "integration_token_grants", INTEGRATION_TOKEN_GRANTS,
+                  (*CONFIG_SCHEMA, *INTEGRATION_TOKEN_SCHEMA, *INTEGRATION_TOKEN_GRANTS)),
     ),
     "key_vault": (Migration(1, "encrypted_credentials",
                             (*VAULT_SCHEMA, "INSERT INTO vault_metadata VALUES (1,:key_check)"), VAULT_SCHEMA),),
