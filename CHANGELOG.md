@@ -1,5 +1,10 @@
 # 更新记录
 
+## 0.30.0 — 2026-12-24
+
+- 新增 `POST /api/integration/virtual-keys/{key_id}/reveal`，按 ID 读取已加密保存的虚拟 API Key 明文。响应禁止缓存，只有摘要的旧 Key 返回 `409`。
+- 「API 设置」新增独立的明文读取权限，默认关闭。已有 Token 不自动获得权限，管理员需显式勾选并生成或轮换 Token。凭证列表和更新响应仍不返回明文。
+
 ## 0.29.0 — 2026-12-13
 
 - 适配 GPT-6.3 Astra 持续推理（Persistent Reasoning）：

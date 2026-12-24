@@ -12,6 +12,7 @@ export default function IntegrationSettings() {
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const [provisionKeys, setProvisionKeys] = useState(false);
+  const [revealKeys, setRevealKeys] = useState(false);
 
   async function load() {
     setBusy(true);
@@ -28,16 +29,21 @@ export default function IntegrationSettings() {
 
   async function change(method: "POST" | "DELETE") {
     if (method === "DELETE" && !window.confirm("撤销后，使用该 Token 的新请求将被拒绝。确定撤销？")) return;
-    if (method === "POST" && status?.configured && !window.confirm("生成后旧 Token 将立即失效。确定轮换？")) return;
+    if (method === "POST" && (status?.configured || revealKeys)) {
+      const warning = revealKeys ? "新 Token 可读取所有可恢复的虚拟 API Key 明文，包括已停用的 Key。" : "";
+      const action = status?.configured ? "生成后旧 Token 将立即失效。确定轮换？" : "确定生成？";
+      if (!window.confirm(warning + action)) return;
+    }
     setBusy(true);
     setError("");
     setCopied(false);
     try {
       const { token, ...next } = await api<TokenStatus & { token?: string }>(
-        endpoint, method === "POST" ? { provision_keys: provisionKeys } : {}, method,
+        endpoint, method === "POST" ? { provision_keys: provisionKeys, reveal_keys: revealKeys } : {}, method,
       );
       setStatus(next);
       setToken(token ?? "");
+      setRevealKeys(false);
     } catch (e) {
       setStatus(null);
       setToken("");
@@ -70,7 +76,7 @@ export default function IntegrationSettings() {
         <h2 id="integration-token-heading">专用 API Token</h2>
         <span role="status">{status ? (status.configured ? "已配置" : "未配置") : (busy ? "读取中…" : "状态未知")}</span>
       </div>
-      <p className="muted">默认可查询凭证列表、使用统计和套餐，以及重置额度。要向用户发放凭证或修改其套餐，请在生成或轮换前勾选下方权限。</p>
+      <p className="muted">默认可查询凭证列表、使用统计和套餐，以及重置额度。下方权限相互独立，仅用于下一次生成或轮换，不代表当前 Token 的权限。</p>
       <p className="muted">请求前缀：<code>/api/integration</code>；认证头：<code>Authorization: Bearer &lt;Token&gt;</code>。</p>
       {status?.updated_at && <p className="muted">最近生成：{new Date(status.updated_at).toLocaleString("zh-CN", { hour12: false })}</p>}
       {token && <div className="integration-token-display">
@@ -84,7 +90,10 @@ export default function IntegrationSettings() {
       {error && <p className="error" role="alert">{error}</p>}
       <label className="checkbox-label"><input type="checkbox" checked={provisionKeys} disabled={busy}
         onChange={(event) => setProvisionKeys(event.target.checked)} /> 允许新 Token 创建和更新虚拟凭证（包括更换套餐）</label>
-      <p className="muted">仅影响下一次生成或轮换。获得此权限的集成方可签发能够调用模型的 Key；只有创建响应会返回新 Key 的明文。</p>
+      <p className="muted">创建时返回新 Key 的明文。此权限不允许读取已有 Key 的明文。</p>
+      <label className="checkbox-label"><input type="checkbox" checked={revealKeys} disabled={busy}
+        onChange={(event) => setRevealKeys(event.target.checked)} /> 允许新 Token 读取已有虚拟 API Key 明文</label>
+      <p className="muted">集成方可按 ID 读取所有可恢复的虚拟 Key，包括已停用的 Key。仅授予可信系统。</p>
       <div className="access-form-actions">
         {status?.configured && <button type="button" className="danger-button" disabled={busy} onClick={() => void change("DELETE")}>撤销 Token</button>}
         {status

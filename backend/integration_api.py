@@ -1,4 +1,4 @@
-"""Managed integration API. Only issuance returns a newly created virtual Key."""
+"""Managed integration API. Reading existing Key values requires a separate grant."""
 import hashlib
 import hmac
 import re
@@ -26,8 +26,8 @@ from backend.quota_pricing import enabled
 
 
 TOKEN_PREFIX = "allm-integration-"
-PROVISION_PREFIX = TOKEN_PREFIX + "provision-"
-TOKEN_FORMAT = re.compile(TOKEN_PREFIX + r"(?P<provision>provision-)?[A-Za-z0-9_-]{43}")
+TOKEN_FORMAT = re.compile(TOKEN_PREFIX + r"(?P<provision>provision-)?(?P<reveal>reveal-)?[A-Za-z0-9_-]{43}")
+KeyId = Annotated[str, Path(pattern=r"^[a-z][a-z0-9_-]{0,59}$")]
 UNIX_SECONDS = Annotated[float, Field(ge=0, le=253402300799, allow_inf_nan=False)]
 bearer = HTTPBearer(scheme_name="IntegrationToken", auto_error=False)
 
@@ -84,6 +84,7 @@ class ResetAll(ResetConfirmation):
 
 class TokenOptions(Input):
     provision_keys: StrictBool = False
+    reveal_keys: StrictBool = False
 
 
 class KeyFields(Input):
@@ -129,7 +130,11 @@ def build_router(main):
 
     @router.post(settings_path, dependencies=admin)
     def rotate_token(payload: TokenOptions | None = None):
-        prefix = PROVISION_PREFIX if payload and payload.provision_keys else TOKEN_PREFIX
+        prefix = TOKEN_PREFIX
+        if payload and payload.provision_keys:
+            prefix += "provision-"
+        if payload and payload.reveal_keys:
+            prefix += "reveal-"
         token = prefix + secrets.token_urlsafe(32)
         row = (hashlib.sha256(token.encode("ascii")).digest(), datetime.now(timezone.utc).isoformat())
         with token_errors():
@@ -156,13 +161,18 @@ def build_router(main):
             row = main._store().integration_token()
         if row is None or not hmac.compare_digest(row[0], hashlib.sha256(token.encode("ascii")).digest()):
             raise denied
-        # The prefix is covered by the stored digest, and legacy 43-character
-        # suffixes never gain provisioning rights on upgrade.
-        return match["provision"] is not None
+        # The digest covers both grants. The fixed-length suffix prevents any
+        # random bytes in an existing token from being interpreted as a grant.
+        return TokenOptions(provision_keys=match["provision"] is not None,
+                            reveal_keys=match["reveal"] is not None)
 
-    def require_provision(allowed: bool = Depends(require_token)):
-        if not allowed:
+    def require_provision(grants: TokenOptions = Depends(require_token)):
+        if not grants.provision_keys:
             raise HTTPException(403, "此集成 Token 未获授权创建或更新虚拟凭证")
+
+    def require_reveal(grants: TokenOptions = Depends(require_token)):
+        if not grants.reveal_keys:
+            raise HTTPException(403, "此集成 Token 未获授权读取虚拟 API Key 明文")
 
     def select(payload: Selector):
         store = main._access_store()
@@ -189,6 +199,14 @@ def build_router(main):
     def virtual_keys():
         with errors():
             return {"virtual_keys": [_identity(key) for key in main._access_store().snapshot()["virtual_keys"]]}
+
+    @router.post(prefix + "/virtual-keys/{key_id}/reveal", dependencies=[Depends(require_reveal)])
+    def reveal_key(key_id: KeyId):
+        with main._access_config_lock:
+            try:
+                return {"api_key": main._access_store().reveal_key(key_id)}
+            except AccessStoreError as error:
+                raise main._access_failure(error) from None
 
     @router.get(prefix + "/plans", dependencies=external)
     def plans():
@@ -234,7 +252,7 @@ def build_router(main):
         return save_key(payload)
 
     @router.patch(prefix + "/virtual-keys/{key_id}", dependencies=provisioning)
-    def update_key(key_id: Annotated[str, Path(pattern=r"^[a-z][a-z0-9_-]{0,59}$")], payload: Selection | KeyFields):
+    def update_key(key_id: KeyId, payload: Selection | KeyFields):
         # Access metadata and quota live in separate stores. Accept one atomic
         # mutation at a time, never a partially successful mixed patch.
         if isinstance(payload, Selection):

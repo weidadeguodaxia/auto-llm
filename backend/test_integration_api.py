@@ -1,4 +1,5 @@
 """Only synthetic credentials, temporary stores and in-process HTTP."""
+import json
 from hashlib import sha256
 from unittest.mock import patch
 
@@ -82,6 +83,63 @@ class IntegrationApiTests(AccessApiFixture):
         self.assertEqual((await self.client.post(SETTINGS, headers=self.write_headers,
                                                  json={"provision_keys": "false"})).status_code, 422)
         self.assertEqual(len(self.access.snapshot()["virtual_keys"]), 1)
+
+    async def test_reveal_is_independent_and_only_returns_the_selected_virtual_key(self):
+        first = await self.make_key(name="同名")
+        second = await self.make_key(name="同名")
+        key_id = second["virtual_key"]["id"]
+        path = f"{API}/virtual-keys/{key_id}/reveal"
+
+        async def rotate(**grants):
+            result = await self.client.post(SETTINGS, headers=self.write_headers, json=grants)
+            self.assertEqual(result.status_code, 200)
+            return result.json()["token"]
+
+        invalid = await self.client.post(SETTINGS, headers=self.write_headers, json={"reveal_keys": "true"})
+        self.assertEqual(invalid.status_code, 422)
+        regular = await self.issue()
+        for headers, status in [({}, 401), (auth(first["api_key"]), 401), (auth(regular), 403),
+                                (auth(regular.replace("integration-", "integration-reveal-")), 401)]:
+            denied = await self.client.post(path, headers=headers)
+            self.assertEqual(denied.status_code, status)
+            self.assertEqual(denied.headers["cache-control"], "no-store")
+            self.assertNotIn(second["api_key"], denied.text)
+        provision = await rotate(provision_keys=True)
+        self.assertEqual((await self.client.post(path, headers=auth(provision))).status_code, 403)
+        reveal = auth(await rotate(reveal_keys=True))
+        self.assertEqual((await self.client.get(API + "/virtual-key-options", headers=reveal)).status_code, 403)
+        self.assertEqual((await self.client.post(API + "/virtual-keys", headers=reveal,
+                                                 json={"name": "其他", "provider_ids": ["alpha"]})).status_code, 403)
+        self.assertIn((await self.client.get(path, headers=reveal)).status_code, (404, 405))
+        before = self.access.path.read_bytes()
+        result = await self.client.post(path, headers=reveal)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json(), {"api_key": second["api_key"]})
+        self.assertEqual(result.headers["cache-control"], "no-store")
+        self.assertEqual(self.access.path.read_bytes(), before)
+        both = auth(await rotate(reveal_keys=True, provision_keys=True))
+        self.client.cookies.clear()
+        self.assertEqual((await self.client.post(path, headers=reveal)).status_code, 401)
+        updated = await self.client.patch(f"{API}/virtual-keys/{key_id}", headers=both, json={"enabled": False})
+        self.assertEqual(updated.status_code, 200)
+        self.assertNotIn(second["api_key"], updated.text)
+        self.assertNotIn(second["api_key"], (await self.client.get(API + "/virtual-keys", headers=both)).text)
+        self.assertEqual((await self.client.post(path, headers=both)).json(), {"api_key": second["api_key"]})
+        self.assertEqual(self.calls, [])
+
+    async def test_reveal_missing_and_digest_only_keys(self):
+        key = await self.make_key()
+        token = (await self.client.post(SETTINGS, headers=self.write_headers, json={"reveal_keys": True})).json()["token"]
+        document = json.loads(self.access.path.read_text())
+        del document["virtual_keys"][0]["key_secret_ref"]
+        self.access.path.write_text(json.dumps(document))
+        for key_id, status in [("missing", 404), ("INVALID", 422), (key["virtual_key"]["id"], 409)]:
+            result = await self.client.post(f"{API}/virtual-keys/{key_id}/reveal", headers=auth(token))
+            self.assertEqual(result.status_code, status)
+            self.assertEqual(result.headers["cache-control"], "no-store")
+            self.assertNotIn(key["api_key"], result.text)
+            self.assertNotIn(token, result.text)
+        self.assertEqual(result.json()["detail"]["code"], "key_unavailable")
 
     async def test_virtual_key_options_require_provisioning_and_match_enabled_key_grants(self):
         path = API + "/virtual-key-options"

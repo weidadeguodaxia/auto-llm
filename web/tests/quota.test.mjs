@@ -108,14 +108,25 @@ test('API 设置默认不授予凭证管理权限，显式轮换才授权', asyn
   handlers.set('POST ' + path, route => route.fulfill({ json: { configured: true, updated_at: null, token: 'offline-token' } }));
   await page.getByRole('link', { name: 'API 设置', exact: true }).click();
   const scope = page.getByRole('checkbox', { name: /允许新 Token 创建和更新虚拟凭证/ });
+  const reveal = page.getByRole('checkbox', { name: /允许新 Token 读取已有虚拟 API Key 明文/ });
   assert.equal(await scope.isChecked(), false);
+  assert.equal(await reveal.isChecked(), false);
   await btn('生成 Token').click(); await btn('轮换 Token').waitFor();
   await scope.check();
   assert.equal(writes.length, 1);
   page.once('dialog', dialog => { assert.match(dialog.message(), /旧 Token 将立即失效/); return dialog.accept(); });
   const rotated = page.waitForResponse(r => r.url().endsWith(path) && r.request().method() === 'POST');
   await btn('轮换 Token').click(); await rotated;
-  assert.deepEqual(writes, [false, true].map(provision_keys => ({ path, method: 'POST', body: { provision_keys }, csrf: 'offline-csrf' })));
+  await scope.uncheck();
+  await reveal.check();
+  page.once('dialog', dialog => { assert.match(dialog.message(), /读取所有可恢复的虚拟 API Key 明文/); return dialog.dismiss(); });
+  await btn('轮换 Token').click();
+  assert.equal(writes.length, 2);
+  page.once('dialog', dialog => dialog.accept());
+  await btn('轮换 Token').click();
+  await page.getByRole('checkbox', { name: /读取已有虚拟 API Key 明文/, checked: false }).waitFor();
+  assert.deepEqual(writes, [[false, false], [true, false], [false, true]].map(([provision_keys, reveal_keys]) =>
+    ({ path, method: 'POST', body: { provision_keys, reveal_keys }, csrf: 'offline-csrf' })));
 });
 
 test('Demo 说明不展示仅管理模式的菜单，并说明 Demo 边界', async t => {
