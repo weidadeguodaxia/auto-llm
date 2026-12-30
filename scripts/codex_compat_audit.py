@@ -50,6 +50,7 @@ EMITTED_FIELDS = frozenset({
     "apply_patch_tool_type",
     "truncation_policy",
     "context_window",
+    "auto_compact_token_limit",
     "experimental_supported_tools",
     "input_modalities",
     "default_reasoning_summary",
@@ -92,8 +93,7 @@ REVIEWED_EXCLUDED_FIELDS: dict[str, str] = {
     "supports_search_tool": "Reviewed capability flag",
     "supports_experimental_context": "Reviewed capability flag",
     "web_search_tool_type": "Reviewed capability flag",
-    "max_context_window": "Reviewed capability flag (AutoLLM emits conservative context_window)",
-    "auto_compact_token_limit": "Reviewed capability flag",
+    "max_context_window": "Reviewed capability flag (AutoLLM caps default context_window at 272K unless overridden)",
 }
 
 # Known official experimental_supported_tools intentionally NOT enabled in AutoLLM.

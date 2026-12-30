@@ -3,7 +3,7 @@ import { Check, Copy, Eye, Loader2, Pencil, Plus, Power, RotateCcw, Terminal, Tr
 import { api, ApiError, modelLabel, type AccessSnapshot, type Config, type Model, type Provider, type VirtualKey } from "./types";
 import AccessDialog from "./AccessDialog";
 import { compareUsage, KeyPlan, QuotaPercent, type QuotaSummary } from "./KeyQuotaSummary";
-import ModelCapabilities from "./ModelCapabilities";
+import ModelCapabilities, { type CatalogStatus } from "./ModelCapabilities";
 import { geminiBaseModelId, geminiEffortAliases, manufacturer, referenceFamily, type Catalog } from "./ReferencePrices";
 import { KeyEditor, type Write } from "./QuotaManagement";
 
@@ -498,10 +498,32 @@ export default function AccessManagement({ view, config, onSnapshot }: { view: "
 
 type BatchModel = { id: string; upstream_efforts?: string[]; upstream_bare_none?: true };
 
+const DEFAULT_MAX_CONTEXT_WINDOW = 272000;
+const DEFAULT_FALLBACK_CONTEXT_WINDOW = 128000;
+
+function lookupOfficialContextWindow(upstream: string | null | undefined, windows?: Record<string, number>): number | null {
+  if (!upstream || !windows) return null;
+  if (typeof windows[upstream] === "number") return windows[upstream];
+  const undated = upstream.replace(/-\d{4}-\d{2}-\d{2}$/, "");
+  return typeof windows[undated] === "number" ? windows[undated] : null;
+}
+
+function parseOptionalTokens(raw: string): number | null {
+  const digits = raw.replace(/[^\d]/g, "");
+  if (!digits) return null;
+  const value = Number.parseInt(digits, 10);
+  return Number.isSafeInteger(value) ? value : null;
+}
+
+function formatTokens(value: number): string {
+  return value.toLocaleString();
+}
+
 export function ModelMappingEditor({ config, access, accessError, managed, onChange }: { config: Config; access: AccessSnapshot | null; accessError?: string; managed: boolean; onChange: (config: Config) => void }) {
   const [batchOpen, setBatchOpen] = useState(false);
   const [providerId, setProviderId] = useState("");
   const [catalog, setCatalog] = useState<Map<string, BatchModel> | null>(null);
+  const [catalogStatus, setCatalogStatus] = useState<CatalogStatus | null>(null);
   const [reference, setReference] = useState<Catalog | null>(null);
   const referenceRequest = useRef<Promise<Catalog> | null>(null);
   const [selectedTab, setSelectedTab] = useState("OpenAI");
@@ -638,7 +660,7 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
       <div className="access-form-actions"><button type="button" disabled={batchBusy} onClick={() => setBatchOpen(false)}>取消</button><button type="button" className="primary-button" disabled={batchBusy || !selectedModels.length} onClick={addSelected}> {selectedModels.some(upgrade) ? "添加或合并所选模型" : "添加所选模型"}</button></div>
       <p className="muted">添加或合并后，请检查并点击页面上的“保存配置”生效。已有映射的 ID 和引用保持不变。</p>
     </AccessDialog>}
-    {managed && <ModelCapabilities />}
+    {managed && <ModelCapabilities onStatus={setCatalogStatus} />}
     <div className="provider-type-tabs mapping-maker-tabs" role="tablist" aria-label="模型映射厂商类型">{tabs.map((name, index) =>
       <button key={name} role="tab" aria-selected={name === activeTab} tabIndex={name === activeTab ? 0 : -1}
         id={`mapping-maker-${index}`} aria-controls="mapping-models" onClick={() => chooseTab(name)}
@@ -654,9 +676,46 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
     {accessError && <p className="error" role="alert">{accessError}</p>}
     <datalist id="mapping-upstream-models">{options.map((model) => <option key={model} value={model} />)}</datalist>
     <div role="tabpanel" id="mapping-models" aria-labelledby={`mapping-maker-${tabs.indexOf(activeTab)}`}>{visibleModels.length ? <div className="mapping-table-scroll" role="region" aria-label="模型映射表格" tabIndex={0}><table className="mapping-table">
-      <thead><tr><th scope="col">客户端模型名</th><th scope="col">上游模型名</th><th scope="col">说明</th><th scope="col">引用</th><th scope="col">启用</th><th scope="col">操作</th></tr></thead>
+      <thead><tr><th scope="col">客户端模型名</th><th scope="col">上游模型名</th><th scope="col">说明</th><th scope="col">上下文 / 自动压缩</th><th scope="col">引用</th><th scope="col">启用</th><th scope="col">操作</th></tr></thead>
       <tbody>{visibleModels.map((item) => {
       const refs = references(item.id);
+      const defaultMax = catalogStatus?.default_max_context_window ?? DEFAULT_MAX_CONTEXT_WINDOW;
+      const defaultFallback = catalogStatus?.default_fallback_context_window ?? DEFAULT_FALLBACK_CONTEXT_WINDOW;
+      const officialWindow = lookupOfficialContextWindow(item.upstream, catalogStatus?.context_windows);
+      const defaultWindow = officialWindow != null ? Math.min(officialWindow, defaultMax) : defaultFallback;
+      const cw = item.context_window ?? null;
+      const compact = item.auto_compact_token_limit ?? null;
+      const outOfRange = (cw != null && (cw < 1000 || cw > 10_000_000)) || (compact != null && (compact < 1000 || compact > 10_000_000));
+      const compactExceeds = cw != null && compact != null && compact > cw;
+      const effectiveWindow = cw ?? defaultWindow;
+      let contextHint = "";
+      let contextTone: "muted" | "warn" | "error" = "muted";
+      if (outOfRange) {
+        contextHint = "需在 1,000 ~ 10,000,000 之间";
+        contextTone = "error";
+      } else if (compactExceeds) {
+        contextHint = "压缩阈值不能大于上下文窗口";
+        contextTone = "error";
+      } else if (cw != null) {
+        if (cw > defaultMax) {
+          contextHint = `已放开至 ${formatTokens(cw)}（超 ${formatTokens(defaultMax)} 可能触发长上下文加价）`;
+          contextTone = "warn";
+        } else {
+          contextHint = officialWindow != null
+            ? `自定义 ${formatTokens(cw)}（官方 ${formatTokens(officialWindow)}）`
+            : `自定义 ${formatTokens(cw)}`;
+        }
+      } else if (officialWindow != null && officialWindow > defaultMax) {
+        contextHint = `默认 ${formatTokens(defaultMax)}（官方 ${formatTokens(officialWindow)} 已封顶）`;
+      } else if (officialWindow != null) {
+        contextHint = `默认 ${formatTokens(officialWindow)}（官方）`;
+      } else {
+        contextHint = `默认 ${formatTokens(defaultFallback)}（未收录，可自填）`;
+      }
+      if (contextTone !== "error" && compact != null && compact > effectiveWindow) {
+        contextHint = `压缩阈值高于生效窗口，将按 ${formatTokens(effectiveWindow)} 生效`;
+        contextTone = "warn";
+      }
       return <tr key={item.id} onBlur={e => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setEditingRow(null);
       }}>
@@ -666,6 +725,27 @@ export function ModelMappingEditor({ config, access, accessError, managed, onCha
           if (e.target.value !== (item.upstream ?? "")) update(item.id, { upstream: e.target.value, upstream_efforts: null, upstream_bare_none: null });
         }} /></td>
         <td><input aria-label={`${item.id} 说明`} value={item.description} maxLength={200} onChange={(e) => update(item.id, { description: e.target.value })} /></td>
+        <td className="mapping-context-cell">
+          <div className="mapping-context-inputs">
+            <input
+              aria-label={`${item.id} 上下文窗口`}
+              inputMode="numeric"
+              value={cw ?? ""}
+              placeholder={`窗口 ${defaultWindow}`}
+              title="留空使用默认窗口（高于 272,000 的官方窗口默认封顶至 272,000）"
+              onChange={(e) => update(item.id, { context_window: parseOptionalTokens(e.target.value) })}
+            />
+            <input
+              aria-label={`${item.id} 自动压缩阈值`}
+              inputMode="numeric"
+              value={compact ?? ""}
+              placeholder="压缩 自动"
+              title="留空由 Codex 按窗口默认比例自动压缩"
+              onChange={(e) => update(item.id, { auto_compact_token_limit: parseOptionalTokens(e.target.value) })}
+            />
+          </div>
+          <span className={`mapping-context-hint mapping-context-${contextTone}`} title={contextHint}>{contextHint}</span>
+        </td>
         <td><span className="mapping-reference" title={refs.length ? `被${refs.join("、")}引用；删除或停用前需先解除引用。` : undefined}>{refs.length ? refs.join("、") : "—"}</span></td>
         <td className="mapping-enabled"><input aria-label={`${item.id} 启用映射`} type="checkbox" checked={item.enabled} onChange={(e) => update(item.id, { enabled: e.target.checked })} /></td>
         <td><button className="danger-button mapping-delete" aria-label={`删除 ${item.name || item.id} 映射`} disabled={refs.length > 0} title={refs.length ? `被${refs.join("、")}引用；删除或停用前需先解除引用。` : "删除此映射"} onClick={() => onChange({ ...config, models: config.models.filter((model) => model.id !== item.id) })}><Trash2 size={14} />删除</button></td>

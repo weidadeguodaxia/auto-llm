@@ -924,6 +924,21 @@ function Settings({
       setError("修改共享等级职责后，请同时更新职责版本。");
       return;
     }
+    for (const model of draft.models) {
+      for (const [label, value] of [
+        ["上下文窗口", model.context_window],
+        ["自动压缩阈值", model.auto_compact_token_limit],
+      ] as const) {
+        if (value != null && (!Number.isInteger(value) || value < 1000 || value > 10_000_000)) {
+          setError(`模型「${model.name || model.id}」的${label}需为 1,000 到 10,000,000 之间的整数。`);
+          return;
+        }
+      }
+      if (model.context_window != null && model.auto_compact_token_limit != null && model.auto_compact_token_limit > model.context_window) {
+        setError(`模型「${model.name || model.id}」的自动压缩阈值不能大于上下文窗口。`);
+        return;
+      }
+    }
     setSaving(true);
     setError("");
     setMessage("");

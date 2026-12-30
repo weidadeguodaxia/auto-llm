@@ -10,6 +10,8 @@ export type Model = {
   upstream: string | null;
   upstream_efforts?: string[] | null;
   upstream_bare_none?: true | null;
+  context_window?: number | null;
+  auto_compact_token_limit?: number | null;
   enabled: boolean;
   description: string;
 };

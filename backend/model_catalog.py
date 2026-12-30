@@ -45,6 +45,8 @@ CODEX_EXPERIMENTAL_TOOLS = (
 PERSISTENT_EFFORT = "persistent"
 PERSISTENT_WIRE_EFFORT = "disabled"
 PERSISTENT_LEVEL_ENTRY = {"effort": PERSISTENT_EFFORT, "description": "Keep working on long-running tasks"}
+DEFAULT_FALLBACK_CONTEXT_WINDOW = 128_000
+DEFAULT_MAX_CONTEXT_WINDOW = 272_000
 MAX_BYTES = 4 * 1024 * 1024
 SYNC_SECONDS = 24 * 60 * 60
 SYNC_TIMEOUT_SECONDS = 60
@@ -166,6 +168,39 @@ class ModelCatalog:
         # Only exact IDs and explicit dated snapshots inherit official capabilities.
         return models.get(upstream) or models.get(re.sub(r"-\d{4}-\d{2}-\d{2}$", "", upstream))
 
+    def context_windows(self) -> dict[str, int]:
+        return {
+            slug: row["context_window"]
+            for slug, row in self.document["models"].items()
+            if type(row.get("context_window")) is int
+        }
+
+    def default_context_window(self, upstreams: list[str]) -> int:
+        contexts = []
+        for name in upstreams:
+            row = self.lookup(name) if name else None
+            official = row.get("context_window") if row else None
+            if type(official) is int:
+                contexts.append(min(official, DEFAULT_MAX_CONTEXT_WINDOW))
+            else:
+                contexts.append(DEFAULT_FALLBACK_CONTEXT_WINDOW)
+        return min(contexts, default=DEFAULT_FALLBACK_CONTEXT_WINDOW)
+
+    def model_context_settings(self, model, upstreams: list[str]) -> tuple[int, int | None]:
+        explicit_context = getattr(model, "context_window", None)
+        context_window = (
+            explicit_context
+            if type(explicit_context) is int
+            else self.default_context_window(upstreams)
+        )
+        explicit_compact = getattr(model, "auto_compact_token_limit", None)
+        compact_limit = (
+            min(explicit_compact, context_window)
+            if type(explicit_compact) is int
+            else None
+        )
+        return context_window, compact_limit
+
     def common_api_efforts(self, upstreams: list[str]) -> list[str] | None:
         rows = [self.lookup(name) for name in upstreams]
         if not rows or any(not row or not row.get("api_efforts") for row in rows):
@@ -209,10 +244,12 @@ class ModelCatalog:
             default = "medium" if "medium" in efforts else next(iter(efforts), None)
         return {"supported_reasoning_levels": deepcopy(levels), "default_reasoning_level": default}
 
-    def enrich(self, catalog: dict, targets: dict, groups: dict | None = None, *, automatic_upstreams=None) -> dict:
+    def enrich(self, catalog: dict, targets: dict, groups: dict | None = None, *,
+               automatic_upstreams=None, automatic_models=None) -> dict:
         """Both OpenAI's data wrapper and Codex's models wrapper, with identical grants."""
         models = []
         by_mapping = {public_model_id(target.model): target for target in targets.values()}
+        by_id = {target.model.id: target.model for target in targets.values()}
         for entry in catalog["data"]:
             group = (groups or {}).get(entry["id"])
             if group:
@@ -220,12 +257,47 @@ class ModelCatalog:
                 efforts = [effort for effort in WIRE_EFFORTS if effort in group]
                 metadata = {"supported_reasoning_levels": [{"effort": e, "description": e} for e in efforts],
                             "default_reasoning_level": effort_default(group)}
+                member_upstreams: dict[str, list[str]] = {}
+                for member in group.values():
+                    if member.mapping_id and member.mapping_id in by_id:
+                        member_upstreams.setdefault(member.mapping_id, []).append(member.upstream_model)
+                settings = [self.model_context_settings(by_id[mid], names)
+                            for mid, names in member_upstreams.items()]
+                context_window = min((cw for cw, _ in settings), default=self.default_context_window(upstreams))
+                compacts = [limit for _, limit in settings if limit is not None]
+                compact_limit = min(min(compacts), context_window) if compacts else None
             else:
                 target = by_mapping.get(entry["id"])
                 upstreams = ([target.model.upstream] if target else automatic_upstreams
                              if automatic_upstreams is not None else [t.model.upstream for t in by_mapping.values()])
                 efforts = self.common_api_efforts(upstreams)
                 metadata = self.reasoning_metadata(upstreams)
+                if target:
+                    context_window, compact_limit = self.model_context_settings(target.model, upstreams)
+                else:
+                    candidates = (
+                        list(automatic_models)
+                        if automatic_models is not None
+                        else ([t.model for t in by_mapping.values()] if automatic_upstreams is None else [])
+                    )
+                    if candidates:
+                        settings = []
+                        for candidate in candidates:
+                            if getattr(candidate, "upstream_efforts", None):
+                                cand_upstreams = [
+                                    candidate.upstream if level == "none" and getattr(candidate, "upstream_bare_none", None)
+                                    else f"{candidate.upstream}-{level}"
+                                    for level in candidate.upstream_efforts
+                                ]
+                            else:
+                                cand_upstreams = [candidate.upstream] if candidate.upstream else []
+                            settings.append(self.model_context_settings(candidate, cand_upstreams))
+                        context_window = min((cw for cw, _ in settings), default=DEFAULT_FALLBACK_CONTEXT_WINDOW)
+                        compacts = [limit for _, limit in settings if limit is not None]
+                        compact_limit = min(min(compacts), context_window) if compacts else None
+                    else:
+                        context_window = self.default_context_window(upstreams)
+                        compact_limit = None
             persistent = not group and self.supports_persistent_reasoning(upstreams)
             if persistent:
                 metadata = {
@@ -236,9 +308,7 @@ class ModelCatalog:
             entry["api_supported_reasoning_efforts"] = efforts
             if persistent:
                 entry["supports_persistent_reasoning"] = True
-            rows = [self.lookup(name) for name in upstreams]
-            contexts = [row.get("context_window", 128000) if row else 128000 for row in rows]
-            models.append({
+            model_entry = {
                 "slug": entry["id"], "display_name": entry["display_name"],
                 "description": "Auto LLM", **metadata,
                 "shell_type": "shell_command", "visibility": "list", "supported_in_api": True,
@@ -247,10 +317,13 @@ class ModelCatalog:
                 "base_instructions": CODEX_BASE_INSTRUCTIONS,
                 "support_verbosity": False, "default_verbosity": None, "apply_patch_tool_type": "freeform",
                 "truncation_policy": {"mode": "tokens", "limit": 10000},
-                "context_window": min(contexts, default=128000),
+                "context_window": context_window,
                 "experimental_supported_tools": list(CODEX_EXPERIMENTAL_TOOLS),
                 "input_modalities": ["text", "image"], "default_reasoning_summary": "none",
-            })
+            }
+            if compact_limit is not None:
+                model_entry["auto_compact_token_limit"] = compact_limit
+            models.append(model_entry)
         catalog["models"] = models
         catalog["model_metadata"] = {"source": CATALOG_URL, "synced_at": self.document["synced_at"],
                                      "refresh_interval_seconds": SYNC_SECONDS}

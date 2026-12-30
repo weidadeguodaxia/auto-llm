@@ -850,3 +850,49 @@ test('空白名单不等于支持全部模型；按连接目录与 Gemini 实际
   await page.getByRole('status').filter({hasText:'虚拟 Key 权限已更新'}).waitFor();
   assert.deepEqual(writes.at(-1).body.model_bindings,{neon:['jeq']});
 });
+
+test('模型映射展示 272K 封顶提示，支持自定义上下文窗口和自动压缩阈值并拦截越界保存', async t => {
+  const initialModels = [
+    { id: 'sol62', name: 'sol', upstream: 'gpt-6.2-sol', provider_type: 'openai', enabled: true, description: 'Sol' },
+    { id: 'neon', name: 'gemini-4-neon', upstream: 'gemini-4-neon', provider_type: 'openai', enabled: true, description: 'Gemini' },
+  ];
+  const { page, handlers, btn, writes } = await setup(t, { credentials: true, modelConfig: true, initialModels });
+  handlers.set('GET /api/model-catalog', route => route.fulfill({
+    json: {
+      synced_at: 1796299383,
+      model_count: 15,
+      syncing: false,
+      auto_sync_enabled: true,
+      refresh_interval_seconds: 86400,
+      default_max_context_window: 272000,
+      default_fallback_context_window: 128000,
+      context_windows: { 'gpt-6.2-sol': 500000, 'gpt-6.3-astra': 272000 },
+    },
+  }));
+  handlers.set('GET /api/quota/reference-prices', route => route.fulfill({
+    json: { providers: [{ id: 'openai', name: 'OpenAI', models: [{ id: 'gpt-6.2-sol' }] }] },
+  }));
+  handlers.set('PUT /api/config', route => route.fulfill({ json: route.request().postDataJSON() }));
+
+  await page.getByRole('link', { name: '模型名单及映射', exact: true }).click();
+  await page.getByText('默认 272,000（官方 500,000 已封顶）').waitFor();
+
+  await page.getByLabel('sol62 上下文窗口', { exact: true }).fill('500000');
+  await page.getByText('已放开至 500,000（超 272,000 可能触发长上下文加价）').waitFor();
+
+  // Invalid compact > context_window blocks saving before hitting backend.
+  await page.getByLabel('sol62 自动压缩阈值', { exact: true }).fill('600000');
+  await page.getByText('压缩阈值不能大于上下文窗口').waitFor();
+  await btn('保存配置').click();
+  await page.getByText('模型「sol」的自动压缩阈值不能大于上下文窗口。').waitFor();
+  assert.equal(writes.filter(w => w.path === '/api/config').length, 0);
+
+  // Fix compact limit and save.
+  await page.getByLabel('sol62 自动压缩阈值', { exact: true }).fill('240000');
+  await btn('保存配置').click();
+  await page.getByText('配置已保存', { exact: true }).waitFor();
+  const savedModels = writes.filter(w => w.method === 'PUT' && w.path === '/api/config').at(-1).body.models;
+  const savedSol = savedModels.find(m => m.id === 'sol62');
+  assert.equal(savedSol.context_window, 500000);
+  assert.equal(savedSol.auto_compact_token_limit, 240000);
+});

@@ -1497,14 +1497,23 @@ label,
 .model-list-preview ul { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.9; overflow-wrap: anywhere; }
 .mapping-filter { max-width: 320px; margin: 20px 0; }
 .mapping-table-scroll { overflow-x: auto; margin-top: 18px; }
-.mapping-table { width: 100%; min-width: 720px; table-layout: fixed; border-collapse: collapse; }
+.mapping-table { width: 100%; min-width: 920px; table-layout: fixed; border-collapse: collapse; }
 .mapping-table th { color: var(--muted); font-size: 12px; font-weight: 400; text-align: left; padding: 0 8px 10px; }
 .mapping-table th:nth-child(-n+2) { width: 14%; }
-.mapping-table th:nth-child(3), .mapping-table th:nth-child(4) { width: 28%; }
-.mapping-table th:nth-child(5) { width: 60px; text-align: center; }
-.mapping-table th:nth-child(6) { width: 88px; }
+.mapping-table th:nth-child(3) { width: 16%; }
+.mapping-table th:nth-child(4) { width: 26%; }
+.mapping-table th:nth-child(5) { width: 16%; }
+.mapping-table th:nth-child(6) { width: 56px; text-align: center; }
+.mapping-table th:nth-child(7) { width: 84px; }
 .mapping-table td { border-top: 1px solid var(--line); padding: 8px; vertical-align: middle; }
 .mapping-table td > input:not([type=checkbox]) { width: 100%; min-width: 0; }
+.mapping-context-cell { vertical-align: top; }
+.mapping-context-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.mapping-context-inputs input { width: 100%; min-width: 0; font-family: var(--mono); font-size: 12px; }
+.mapping-context-hint { display: block; margin-top: 4px; font-size: 11px; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mapping-context-muted { color: var(--muted); }
+.mapping-context-warn { color: var(--warning); }
+.mapping-context-error { color: var(--negative); }
 .mapping-table .mapping-enabled { text-align: center; }
 .mapping-delete { white-space: nowrap; }
 .mapping-reference { display: block; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

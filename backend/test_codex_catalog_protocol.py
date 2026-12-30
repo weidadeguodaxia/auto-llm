@@ -26,7 +26,8 @@ class CodexCatalogProtocolTests(AccessApiFixture):
         self.stack.enter_context(patch.object(main, "_model_catalog", return_value=catalog))
         if imported:
             self.config.models.append(main.DemoModel(id="neon", name="gemini-4-neon", upstream="gemini-4-neon",
-                                      upstream_efforts=["medium", "high"], description="fixture"))
+                                      upstream_efforts=["medium", "high"], context_window=500_000,
+                                      auto_compact_token_limit=240_000, description="fixture"))
             key = await self.make_key(providers=["beta"], models=["neon"])
         elif grouped:
             ids = []

@@ -637,3 +637,120 @@ class CatalogApiTests(AccessApiFixture):
         self.assertEqual(second.status_code, 200, second.text)
         self.assertEqual(self.classify.await_count, 1)
         self.assertEqual(json.loads(self.calls[0].content)["model"], json.loads(self.calls[1].content)["model"])
+
+    async def test_default_context_window_caps_at_272k_and_supports_mapping_overrides(self):
+        self.catalog.document["models"]["gpt-6.2-sol"] = {**row(), "context_window": 500_000}
+        self.catalog.document["models"]["gpt-6.3-astra"] = {**row(), "context_window": 272_000}
+        self.catalog.document["models"]["up-small"] = {**row(), "context_window": 200_000}
+        self.config.models.extend([
+            main.DemoModel(id="sol62", name="sol-6.2", upstream="gpt-6.2-sol", description="500k official"),
+            main.DemoModel(id="astra63", name="astra-6.3", upstream="gpt-6.3-astra", description="272k official"),
+            main.DemoModel(id="neon", name="gemini-4-neon", upstream="gemini-4-neon",
+                           upstream_efforts=["low", "high"], description="unknown official"),
+            main.DemoModel(id="small", name="small-200k", upstream="up-small", description="200k"),
+        ])
+        key = await self.make_key(providers=["beta"], models=["sol62", "astra63", "neon", "small"])
+        models = {m["slug"]: m for m in (await self.models(key["api_key"])).json()["models"]}
+        self.assertEqual(models["sol-6.2"]["context_window"], 272_000)
+        self.assertNotIn("auto_compact_token_limit", models["sol-6.2"])
+        self.assertEqual(models["astra-6.3"]["context_window"], 272_000)
+        self.assertEqual(models["gemini-4-neon"]["context_window"], 128_000)
+        self.assertNotIn("auto_compact_token_limit", models["gemini-4-neon"])
+        # Smaller official windows (<= 272k) remain unchanged when not overridden.
+        self.assertEqual(models["small-200k"]["context_window"], 200_000)
+
+        # Administrator saves explicit overrides via /api/config and persists through ConfigStore.
+        await self.login()
+        initial = await self.client.get("/api/config")
+        current = initial.json()
+        for item in current["models"]:
+            if item["id"] == "sol62":
+                item["context_window"] = 500_000
+                item["auto_compact_token_limit"] = 240_000
+            elif item["id"] == "neon":
+                item["context_window"] = 1_000_000
+                item["auto_compact_token_limit"] = 250_000
+            elif item["id"] == "astra63":
+                item["auto_compact_token_limit"] = 230_000
+        saved = await self.client.put("/api/config", json=current,
+                                      headers={**self.write_headers, "If-Match": initial.headers["etag"]})
+        self.assertEqual(saved.status_code, 200, saved.text)
+        stored = {m["id"]: m for m in self.config_store.load()["models"]}
+        self.assertEqual(stored["sol62"]["context_window"], 500_000)
+        self.assertEqual(stored["sol62"]["auto_compact_token_limit"], 240_000)
+        self.assertEqual(stored["neon"]["context_window"], 1_000_000)
+        self.assertEqual(stored["neon"]["auto_compact_token_limit"], 250_000)
+
+        updated = {m["slug"]: m for m in (await self.models(key["api_key"])).json()["models"]}
+        self.assertEqual(updated["sol-6.2"]["context_window"], 500_000)
+        self.assertEqual(updated["sol-6.2"]["auto_compact_token_limit"], 240_000)
+        self.assertEqual(updated["astra-6.3"]["context_window"], 272_000)
+        self.assertEqual(updated["astra-6.3"]["auto_compact_token_limit"], 230_000)
+        self.assertEqual(updated["gemini-4-neon"]["context_window"], 1_000_000)
+        self.assertEqual(updated["gemini-4-neon"]["auto_compact_token_limit"], 250_000)
+
+        # Compact threshold exceeding effective default window is clamped to effective window.
+        after_save = await self.client.get("/api/config")
+        with_clamped = after_save.json()
+        with_clamped["models"].append({
+            "id": "unknown-compact", "name": "unknown-compact", "upstream": "unknown-x",
+            "auto_compact_token_limit": 240_000, "description": "clamped",
+        })
+        saved_clamped = await self.client.put(
+            "/api/config", json=with_clamped,
+            headers={**self.write_headers, "If-Match": after_save.headers["etag"]},
+        )
+        self.assertEqual(saved_clamped.status_code, 200, saved_clamped.text)
+        key_clamped = await self.make_key(providers=["beta"], models=["unknown-compact"])
+        clamped = (await self.models(key_clamped["api_key"])).json()["models"][0]
+        self.assertEqual(clamped["context_window"], 128_000)
+        self.assertEqual(clamped["auto_compact_token_limit"], 128_000)
+
+    async def test_automatic_catalog_aggregates_candidate_context_and_compact_limits(self):
+        self.catalog.document["models"]["gpt-6.2-sol"] = {**row(), "context_window": 500_000}
+        self.catalog.document["models"]["gpt-6.3-astra"] = {**row(), "context_window": 272_000}
+        self.config.models.extend([
+            main.DemoModel(id="sol62", name="sol-6.2", upstream="gpt-6.2-sol",
+                           context_window=500_000, auto_compact_token_limit=240_000, description="sol"),
+            main.DemoModel(id="astra63", name="astra-6.3", upstream="gpt-6.3-astra", description="astra"),
+        ])
+        self.config.policies.append(main.Policy(
+            id="policy-context", name="Context Policy", description="test",
+            allowed_models=["sol62", "astra63"],
+            tier_models={"SIMPLE": "sol62", "MEDIUM": "sol62", "COMPLEX": "astra63", "REASONING": "astra63"},
+            final_default="sol62",
+        ))
+        key = await self.make_key(providers=["beta"], auto=True, policy="policy-context")
+        auto_entry = next(m for m in (await self.models(key["api_key"])).json()["models"] if m["slug"] == "自动优选")
+        self.assertEqual(auto_entry["context_window"], 272_000)
+        self.assertEqual(auto_entry["auto_compact_token_limit"], 240_000)
+
+        # When all candidates explicitly opt into 500k, automatic routing follows.
+        for model in self.config.models:
+            if model.id == "astra63":
+                model.context_window = 500_000
+                model.auto_compact_token_limit = 450_000
+        auto_wide = next(m for m in (await self.models(key["api_key"])).json()["models"] if m["slug"] == "自动优选")
+        self.assertEqual(auto_wide["context_window"], 500_000)
+        self.assertEqual(auto_wide["auto_compact_token_limit"], 240_000)
+
+    async def test_invalid_context_window_or_compact_limit_is_rejected(self):
+        from backend.config_store import ConfigStoreError, _validate_config
+        await self.login()
+        initial = await self.client.get("/api/config")
+        base = initial.json()
+        etag = initial.headers["etag"]
+        for bad in (
+            {"context_window": 999},
+            {"context_window": 10_000_001},
+            {"context_window": True},
+            {"auto_compact_token_limit": 500},
+            {"context_window": 200_000, "auto_compact_token_limit": 250_000},
+        ):
+            candidate = json.loads(json.dumps(base))
+            candidate["models"][0].update(bad)
+            response = await self.client.put("/api/config", json=candidate,
+                                             headers={**self.write_headers, "If-Match": etag})
+            self.assertEqual(response.status_code, 422, f"expected 422 for {bad}, got {response.status_code}")
+            with self.assertRaises(ConfigStoreError):
+                _validate_config(candidate)

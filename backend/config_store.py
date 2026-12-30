@@ -65,7 +65,7 @@ def _validate_config(value: object) -> dict:
             raise ConfigStoreError("invalid_config")
         for model in value["models"]:
             model = fields(model, {"id", "upstream", "upstream_efforts", "upstream_bare_none", "enabled", "description",
-                                   "provider_id", "provider_type", "name"})
+                                   "provider_id", "provider_type", "name", "context_window", "auto_compact_token_limit"})
             strings(model, {"id", "description"})
             if "provider_type" in model and model["provider_type"] != "openai":
                 raise ConfigStoreError("invalid_config")
@@ -80,6 +80,13 @@ def _validate_config(value: object) -> dict:
             for field in ("provider_id", "name"):
                 if field in model and model[field] is not None and not isinstance(model[field], str):
                     raise ConfigStoreError("invalid_config")
+            for field in ("context_window", "auto_compact_token_limit"):
+                limit = model.get(field)
+                if limit is not None and (type(limit) is not int or not 1000 <= limit <= 10_000_000):
+                    raise ConfigStoreError("invalid_config")
+            if (model.get("context_window") is not None and model.get("auto_compact_token_limit") is not None
+                    and model["auto_compact_token_limit"] > model["context_window"]):
+                raise ConfigStoreError("invalid_config")
             if "id" in model:
                 if not _MODEL_ID.fullmatch(model["id"]):
                     raise ConfigStoreError("invalid_config")

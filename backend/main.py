@@ -92,6 +92,8 @@ class DemoModel(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     upstream_efforts: list[WireEffort] | None = Field(default=None, min_length=1, max_length=len(WIRE_EFFORTS))
     upstream_bare_none: Literal[True] | None = None
+    context_window: int | None = Field(default=None, ge=1000, le=10_000_000)
+    auto_compact_token_limit: int | None = Field(default=None, ge=1000, le=10_000_000)
 
     @model_validator(mode="before")
     @classmethod
@@ -107,6 +109,9 @@ class DemoModel(BaseModel):
         if ((self.upstream_efforts is not None or self.upstream_bare_none)
                 and not valid_upstream_efforts(self.upstream, self.upstream_efforts, bool(self.upstream_bare_none))):
             raise ValueError("思考等级必须与上游基础模型匹配且不能重复")
+        if (self.context_window is not None and self.auto_compact_token_limit is not None
+                and self.auto_compact_token_limit > self.context_window):
+            raise ValueError("自动压缩阈值不能大于上下文窗口")
         return self
 
 
@@ -1215,10 +1220,11 @@ async def list_models(request: Request, policy: str | None = None) -> dict[str, 
         families = effort_families(config)
         groups = effort_groups(families, targets)
         policy = next((p for p in config.policies if key["auto_enabled"] and p.id == key["policy_id"]), None)
-        automatic_upstreams = [mapping_upstream(m, level) for m in config.models if policy and m.id in policy.allowed_models
+        automatic_models = [m for m in config.models if policy and m.id in policy.allowed_models]
+        automatic_upstreams = [mapping_upstream(m, level) for m in automatic_models
                                for level in m.upstream_efforts or (None,)]
         return _model_catalog().enrich(virtual_catalog(config, key, targets, groups, families), targets, groups,
-                                       automatic_upstreams=automatic_upstreams)
+                                       automatic_upstreams=automatic_upstreams, automatic_models=automatic_models)
     SECURITY.proxy_context(request)
     config, _ = _config_snapshot()
     selected = resolve_policy(config, policy)

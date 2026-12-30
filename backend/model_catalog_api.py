@@ -6,7 +6,13 @@ import os
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
-from backend.model_catalog import CATALOG_URL, SYNC_SECONDS, CatalogSyncBusy
+from backend.model_catalog import (
+    CATALOG_URL,
+    DEFAULT_FALLBACK_CONTEXT_WINDOW,
+    DEFAULT_MAX_CONTEXT_WINDOW,
+    SYNC_SECONDS,
+    CatalogSyncBusy,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +29,9 @@ def build_model_catalog_router(main):
             "syncing": catalog.syncing,
             "auto_sync_enabled": os.environ.get("AUTO_LLM_MODEL_SYNC_ENABLED", "true").lower() != "false",
             "refresh_interval_seconds": SYNC_SECONDS,
+            "default_max_context_window": DEFAULT_MAX_CONTEXT_WINDOW,
+            "default_fallback_context_window": DEFAULT_FALLBACK_CONTEXT_WINDOW,
+            "context_windows": catalog.context_windows(),
         }
 
     @router.get("")

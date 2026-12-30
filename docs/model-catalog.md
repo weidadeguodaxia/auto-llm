@@ -28,10 +28,16 @@ managed 模式的 `GET /v1/models` 同时返回 OpenAI 兼容的 `data` 和 Code
 
 手动更新与后台同步使用相同的固定官方来源、校验和原子缓存写入。成功后同时更新运行中服务的内存和磁盘缓存，后续 `/v1/models` 立即使用新数据，无需保存映射或重启服务。Codex 可能保留客户端缓存或既有会话选择，需重新加载模型列表。官方目录仍未收录的型号不会被猜测赋值，更新成功不保证所有第三方型号都有能力信息。
 
-- `GET /api/model-catalog`：返回 `source`、`synced_at`、`model_count`、`syncing`、`auto_sync_enabled`、`refresh_interval_seconds`；不访问外网。
+- `GET /api/model-catalog`：返回 `source`、`synced_at`、`model_count`、`syncing`、`auto_sync_enabled`、`refresh_interval_seconds`，以及 `default_max_context_window`、`default_fallback_context_window` 和官方 `context_windows` 摘要；不访问外网。
 - `POST /api/model-catalog/sync`（空 JSON 对象）：立即更新并返回上述状态。仅 managed 管理员可调用，写操作要求同源及 CSRF；虚拟 Key 无此权限。
 - 自动和手动更新共用同一互斥锁，不排队重复下载；已有更新返回 HTTP 409。每次同步总超时 60 秒，单次 HTTP 请求超时仍为 20 秒。失败返回安全的 HTTP 502，保留上次成功的数据和时间。
 - `AUTO_LLM_MODEL_SYNC_ENABLED=false` 仅关闭后台自动更新，手动操作仍可用。更新不调用分类器或业务模型，不携带 API Key，不修改模型映射、授权或真实凭据。
+
+### 上下文窗口封顶与模型级覆写
+
+- 默认保护：未在映射中显式设置 `context_window` 时，`/v1/models` 对官方目录中高于 `272,000` 的窗口（例如官方声明为 `500,000` 的 `gpt-6.2-sol`、`gpt-6.1-sol`、`gpt-6.1-terra`）默认收敛至 `272,000`，防止未配置大上下文的 Codex 客户端在 ~90%（450K）才自动压缩而意外进入 >272K 长上下文加价区间。官方窗口 ≤ `272,000` 的模型保持原值；官方目录未收录的模型默认回退到 `128,000`。
+- 模型级自定义：可在「模型名单及映射」或 `PUT /api/config` 为单条映射配置可选的 `context_window` 与 `auto_compact_token_limit`（范围 `1,000` ~ `10,000,000`，同时配置时须满足 `auto_compact_token_limit <= context_window`）。显式配置优先于默认封顶，且不会被后台同步覆写；当仅配置 `auto_compact_token_limit` 时，实际下发值会安全钳制到该映射的生效 `context_window` 以内。
+- 「自动优选」聚合：自动优选条目的 `context_window` 取策略全部候选映射生效窗口的最小值；若策略中存在候选配置了 `auto_compact_token_limit`，则取其中最小值（并钳制到自动优选的生效窗口内）。客户端已打开的会话或缓存需重新加载模型列表后才会应用新的上下文配置。
 
 客户端目录公布 Codex 等级与已知 API 等级的交集，过滤掉 Codex 专属编排模式（如 `ultra` 等非 API 思考等级）；对官方目录明确声明持续推理（`persistent`）的模型（如 `gpt-6.3-astra` 及其日期快照），仅在对应目录项的全部目标上游均支持持续推理时在 Codex `models[]` 中公布 `persistent` 选项并在 `data[]` 标记 `supports_persistent_reasoning: true`（候选混含不支持模型的「自动优选」不会暴露该选项）。请求校验同时放行 Responses API 持续推理字段 `reasoning.experimental.persistent`（不可与固定 `reasoning.effort` 并用）以及 Codex 持续推理线协议值 `reasoning.effort: "disabled"`（仅限支持持续推理的目标模型）。Codex 默认值与 API 文档默认值分别保留，不能互相代替。模型能力按映射的**真实上游名称**查找，仅精确匹配或明确日期快照继承，不通过客户端别名或模糊前缀猜测。未识别模型不编造可选等级。
 

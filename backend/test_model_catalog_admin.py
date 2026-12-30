@@ -46,6 +46,10 @@ class CatalogAdminTests(AccessApiFixture):
             self.assertFalse(response.json()["auto_sync_enabled"])
             self.assertFalse(response.json()["syncing"])
             self.assertEqual(response.json()["refresh_interval_seconds"], 86400)
+            self.assertEqual(response.json()["default_max_context_window"], 272_000)
+            self.assertEqual(response.json()["default_fallback_context_window"], 128_000)
+            self.assertEqual(response.json()["context_windows"]["gpt-6.2-sol"], 500_000)
+            self.assertEqual(response.json()["context_windows"]["gpt-6.3-astra"], 272_000)
             sync.assert_not_awaited()
             response = await self.client.post("/api/model-catalog/sync", json={}, headers=self.write_headers)
             self.assertEqual(response.status_code, 200)
@@ -77,12 +81,15 @@ class CatalogAdminTests(AccessApiFixture):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.headers["cache-control"], "no-store")
         self.assertEqual(response.json()["model_count"], 2)
+        self.assertEqual(response.json()["context_windows"], {"up-a-sol": 500000, "up-a-luna": 500000})
         after = (await self.models(key["api_key"])).json()
         for wrapper, identity in (("models", "slug"), ("data", "id")):
             for model in after[wrapper]:
                 self.assertIn(model[identity], ("自动优选", "auto-sol", "auto-luna"))
                 self.assertEqual([v["effort"] for v in model["supported_reasoning_levels"]], ["low", "high"])
                 self.assertEqual(model["default_reasoning_level"], "low")
+                if wrapper == "models":
+                    self.assertEqual(model["context_window"], 272_000)
         self.assertEqual(main._config_snapshot()[1], revision)
         self.assertEqual(ModelCatalog(self.catalog.path).document, self.catalog.document)
         self.assertEqual(len(calls), 3)
